@@ -13,8 +13,8 @@ Click the link for your computer. You do not need a GitHub account.
 
 | System | Download | Notes |
 |---|---|---|
-| Windows 10 or 11 (64-bit) | [QuestStream for Windows](https://github.com/WilderSelf/QuestStream/releases/download/v0.6.0/QuestStream-0.6.0-Setup.exe) | The installer is not signed yet, so Windows warns you before it runs. Click **More info**, then **Run anyway**. |
-| Linux (64-bit) | [QuestStream for Linux](https://github.com/WilderSelf/QuestStream/releases/download/v0.6.0/QuestStream-0.6.0-x86_64.AppImage) | One file, no install. Allow it to run as a program once. |
+| Windows 10 or 11 (64-bit) | [QuestStream for Windows](https://github.com/WilderSelf/QuestStream/releases/download/v0.6.1/QuestStream-0.6.1-Setup.exe) | The installer is not signed yet, so Windows warns you before it runs. Click **More info**, then **Run anyway**. |
+| Linux (64-bit) | [QuestStream for Linux](https://github.com/WilderSelf/QuestStream/releases/download/v0.6.1/QuestStream-0.6.1-x86_64.AppImage) | One file, no install. Allow it to run as a program once. |
 | macOS | Not available yet | |
 
 New to this? The [install guide](docs/guide/install.md) walks you through each step.
