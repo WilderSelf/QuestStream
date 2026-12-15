@@ -2029,6 +2029,27 @@ textarea {
 .alert-action:hover {
   filter: brightness(1.1);
 }
+.alert-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.alert-secondary {
+  flex-shrink: 0;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  cursor: pointer;
+  font-size: var(--text-sm);
+  padding: 3px 10px;
+}
+.alert-secondary:hover {
+  background: var(--hover);
+}
 .alert-close {
   flex-shrink: 0;
   background: none;

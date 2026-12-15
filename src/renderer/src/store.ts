@@ -16,7 +16,8 @@ import type {
   ItemKind,
   DesktopStatus,
   PreviewRequest,
-  PreviewStatus
+  PreviewStatus,
+  YtDlpStatus
 } from '@shared/types'
 import { defaultGroupBy, normalizeTag, KIND_ORDER } from '@shared/taxonomy'
 import { resolveKey, scenePadTriggerId } from '@shared/keymap'
@@ -279,7 +280,8 @@ interface State {
   notice: Notice | null
   blockingAlert: string | null // sticky banner for a blocking condition (e.g. missing yt-dlp)
   botErrorDismissed: string | null // the Discord-error text the user has dismissed from the banner
-  updatingYtdlp: boolean // a yt-dlp download is in progress
+  updatingYtdlp: boolean // a yt-dlp download is in progress (derived from ytdlpStatus.phase)
+  ytdlpStatus: YtDlpStatus // mirror of main's yt-dlp check/update status
   playbackFailures: number // consecutive track failures (reset on a successful play)
   suggestYtdlpUpdate: boolean // after repeated failures, offer an "Update yt-dlp" banner
   settingsOpen: boolean
@@ -367,6 +369,10 @@ interface State {
   dismissAlert: () => void
   dismissBotError: () => void
   updateYtdlp: () => Promise<void>
+  checkYtdlp: () => Promise<void>
+  applyYtdlpStatus: (st: YtDlpStatus) => void
+  setYtdlpAutoUpdate: (on: boolean) => Promise<void>
+  dismissYtdlpUpdate: () => Promise<void>
   installDesktopMenu: () => Promise<{ ok: boolean; error?: string; status?: DesktopStatus }>
   notePlaybackFailure: () => void
   dismissYtdlpSuggestion: () => void
@@ -466,6 +472,7 @@ export const useStore = create<State>((set, get) => ({
   blockingAlert: null,
   botErrorDismissed: null,
   updatingYtdlp: false,
+  ytdlpStatus: { phase: 'idle' },
   playbackFailures: 0,
   suggestYtdlpUpdate: false,
   settingsOpen: false,
@@ -709,6 +716,8 @@ export const useStore = create<State>((set, get) => ({
     initialized = true
     const library = await window.api.library.get()
     set({ library })
+    window.api.ytdlp.onStatus((st) => get().applyYtdlpStatus(st))
+    void window.api.ytdlp.get().then((st) => get().applyYtdlpStatus(st))
     get().reloadThemes() // discover user-authored themes for the picker
 
     window.api.library.onChanged((snap) => set({ library: snap }))
@@ -946,9 +955,7 @@ export const useStore = create<State>((set, get) => ({
 
   updateYtdlp: async () => {
     if (get().updatingYtdlp) return
-    set({ updatingYtdlp: true })
     const r = await window.api.tools.updateYtdlp()
-    set({ updatingYtdlp: false })
     if (r.ok) {
       // Clear the conditions that prompted the update.
       set({ blockingAlert: null, suggestYtdlpUpdate: false, playbackFailures: 0 })
@@ -956,6 +963,25 @@ export const useStore = create<State>((set, get) => ({
     } else {
       get().showNotice(`yt-dlp update failed: ${r.error ?? 'unknown error'}`, 'error')
     }
+  },
+
+  checkYtdlp: async () => {
+    get().applyYtdlpStatus(await window.api.ytdlp.check())
+  },
+  setYtdlpAutoUpdate: async (on) => {
+    get().applyYtdlpStatus(await window.api.ytdlp.setAutoUpdate(on))
+  },
+  dismissYtdlpUpdate: async () => {
+    get().applyYtdlpStatus(await window.api.ytdlp.dismiss())
+  },
+  applyYtdlpStatus: (st) => {
+    const prev = get().ytdlpStatus.phase
+    set({ ytdlpStatus: st, updatingYtdlp: st.phase === 'updating' })
+    // A silent update has no button press, so tell the user it happened (once).
+    if (st.phase === 'updated' && st.silent && prev !== 'updated') {
+      get().showNotice(`yt-dlp updated${st.current ? ` to ${st.current}` : ''}.`, 'info')
+    }
+    if (st.phase === 'updated') set({ suggestYtdlpUpdate: false, playbackFailures: 0 })
   },
 
   // Install the AppImage launcher and surface the same success/error notice to both the
