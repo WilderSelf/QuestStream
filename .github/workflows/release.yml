@@ -6,7 +6,7 @@ name: Release
 # package-lock.json) must already be merged to `main` via the normal PR flow;
 # this workflow only verifies, tags, builds, and publishes. release.sh sees the
 # version already set, so it skips the commit and pushes just the tag before
-# electron-builder uploads the AppImage + latest-linux.yml.
+# electron-builder uploads the AppImage, the Windows installer and their update manifests.
 on:
   workflow_dispatch:
     inputs:
@@ -35,6 +35,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+      # The Windows installer is built on this Linux runner; electron-builder needs wine for it.
+      - name: Install wine
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends wine wine64
       - name: Verify version is already bumped on main
         env:
           VERSION: ${{ inputs.version }}
