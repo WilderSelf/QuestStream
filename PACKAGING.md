@@ -210,3 +210,23 @@ Declared in `electron-builder.yml` → `flatpak.finishArgs`:
 - *A video won't play but others do* — usually a removed/blocked video (you'll get the
   in-app error toast). To rule out bundling, run `flatpak run --command=sh <id>` then
   `yt-dlp --version` and `ffmpeg -version` to confirm the tools are present at `/app/...`.
+
+---
+
+## Windows installer (NSIS)
+
+Build on Windows (or GitHub's `windows-latest` runner, under Git Bash):
+
+```bash
+bash scripts/fetch-binaries.sh win   # yt-dlp.exe, ffmpeg.exe, ffprobe.exe, deno.exe into ./bin
+npm run pack:win                     # electron-vite build + electron-builder NSIS target
+```
+
+Output: `dist/QuestStream-<version>-Setup.exe` plus `latest.yml` (the auto-update manifest).
+The same `YTDLP_VERSION` and `DENO_VERSION` env vars pin versions. ffmpeg comes from the
+BtbN `latest` release and cannot be pinned.
+
+The Windows installer carries only `*.exe` and `*.dll` files from `bin/`. The AppImage carries
+none. Fetch the Linux and Windows tools into `bin/` together, or build one platform at a time.
+
+The installer is **unsigned**. Windows SmartScreen shows "unknown publisher" on first run.
