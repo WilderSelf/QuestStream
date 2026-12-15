@@ -76,6 +76,33 @@ several seconds after the key press (it streams the source), and the delay chang
 runs. Hotkey 1 and 2 do produce sound, about 3 s after the key press. The shot script waits
 long enough that each sound rings out on camera.
 
+## Record the phone remote
+`npm run demo:remote` records the web remote on a phone and the desktop app that reacts to it.
+It needs the same things as `demo:record`.
+
+1. Run `npm run build`, silence other apps, and run `npm run demo:remote` with the sandbox off.
+   It takes about 1.5 minutes.
+2. The script sets up the demo profile off camera. It also pins the chains sound to the global
+   soundboard, because the remote lists that board and not scene pads.
+3. It pairs like a user: it clicks Remote control, then Enable remote, and reads the pairing
+   link that Settings shows. It changes the host to `127.0.0.1`. The server accepts IP literals.
+   The demo profile is the only profile touched.
+4. It opens a second app window (Electron's own Chromium, no browser download). The window
+   holds `phone-frame.svg` over the remote page in a 412x915 iframe. Touch emulation is on
+   (CDP, device scale 2).
+5. It records both windows from one time zero, taps the Tavern scene, the Dungeon scene and the
+   sound button, and stops both at the same time.
+6. Output: `demo-out/raw/phone.mp4` (920x1990, silent) and `demo-out/raw/phone-desktop.mp4`
+   (1920x1080 with sound). Both clips have the same length, so D5 can show them side by side.
+   The script prints the tap times from time zero.
+
+The tap is a short mouse press. A CDP touch tap in an Electron window gives `touchstart` and
+`touchend` but no `click`, and the remote page only listens for clicks. The page fails the take
+if it shows an error, for example a pairing error.
+
+`record.mjs` exports `startAudio`, `startVideo` and `mux` for this script. `mux` takes
+`frameDir`, `output`, `startMs`, `audio`, `width` and `height`.
+
 ## Output
 Everything goes under `demo-out/`, which git ignores. Raw takes are in `demo-out/raw/`
-(`desktop.mp4`, `take.json`, and the work files `audio.mkv`, `frames/`).
+(`desktop.mp4`, `phone.mp4`, `phone-desktop.mp4`, `take.json`, and the work files `audio.mkv`, `frames/`).
