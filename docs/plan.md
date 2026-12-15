@@ -321,7 +321,7 @@ Depends: R1
 | P2 | done | fix: shrink the speaker start buffer |
 | P2b | done | fix: clock the mixer at a steady 20 ms |
 | P3a | done | feat: decode pads ahead of time |
-| P2c | todo | fix: trim the speaker ring to its start buffer |
+| P2c | done | fix: trim the speaker ring to its start buffer |
 | P3b | todo | feat: store link pads on disk at import |
 | P4 | todo | docs: call out the remaining pad delay |
 | R1 | todo | feat: re-shoot at 2560×1440 on monitor 1 |
