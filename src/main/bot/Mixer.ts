@@ -104,6 +104,10 @@ const PROBE = probeOn() // read once: the per-frame check must cost nothing when
 /** Latency probe: ids whose first pad frame was mixed. DiscordBot drains it when it sends the frame. */
 export const probeMixedIds: string[] = []
 
+/** Latency probe: ms between two `produceFrame` calls. The probe driver reads it from the main process. */
+export const probePullGaps: number[] = []
+if (PROBE) (globalThis as { __QS_PULL_GAPS?: number[] }).__QS_PULL_GAPS = probePullGaps
+
 /**
  * One mixer input: yt-dlp downloads the audio, ffmpeg loudness-normalizes it to
  * raw PCM (real-time `loudnorm`, no perceptible delay), and we buffer the PCM so
@@ -476,6 +480,7 @@ export class Mixer {
   /** Advance every input by one 20ms frame and return the mixed PCM (silence if idle). */
   produceFrame(): Buffer {
     const now = performance.now()
+    if (PROBE && this.lastFrameAt && probePullGaps.length < 200_000) probePullGaps.push(now - this.lastFrameAt)
     if (this.lastFrameAt && now - this.lastFrameAt > FRAME_MS * 2) this.underruns++
     this.lastFrameAt = now
     this.framesProduced++

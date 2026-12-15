@@ -6,7 +6,7 @@
 // stage. The same run is recorded from the default sink monitor. The script prints the median of
 // each stage, counted from the key press, and the median from the capture.
 // With --load the run first plays music and two ambience layers and presses key 1 every 300 ms for 60 s,
-// and prints the underruns and overflows of the speaker ring. Then it stops the sounds and measures as above.
+// and prints the underruns and overflows of the speaker ring and the mixer pull gaps (exit 1 above 30 ms). Then it stops the sounds and measures as above.
 // See scripts/demo/README.md. Exit code 0 when the speaker time (last stage plus output latency) and the capture agree within 40 ms.
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
@@ -19,6 +19,7 @@ const RAW = resolve(DEMO_OUT, 'raw')
 const PRESSES = 10
 const GAP_MS = 3000
 const AGREE_MS = 40
+const GAP_LIMIT_MS = 30 // the steady clock keeps every mixer pull within 30 ms of the last (unit P2b)
 const CHAINS_URL = 'https://www.youtube.com/watch?v=JpA620wcPxA'
 const CHAINS_FILE = resolve(MEDIA, 'Horror Chains Rattle Sound Effect.mp3')
 // The full clip is 14 s. Presses 3 s apart would overlap, and the capture could not tell where
@@ -59,10 +60,20 @@ function ensureLoadFiles() {
   }
 }
 
+const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * p))] }
+/** Mixer pull gaps (ms between two produceFrame calls) recorded in the main process while the probe is on. */
+const gapReset = (app) => app.evaluate(() => { globalThis.__QS_PULL_GAPS.length = 0 })
+async function gapReport(app, label) {
+  const g = await app.evaluate(() => [...globalThis.__QS_PULL_GAPS])
+  if (!g.length) throw new Error('no mixer pull gaps recorded')
+  console.log(`${label}: mixer pull gaps n ${g.length} median ${median(g).toFixed(1)} p95 ${pct(g, 0.95).toFixed(1)} max ${Math.max(...g).toFixed(1)} ms, ${g.filter((x) => x > 30).length} over 30 ms`)
+  return Math.max(...g)
+}
+
 const ringStats = (page) => page.evaluate(() => globalThis.__QS_PROBE_STATS ?? null)
 
 /** Play the load and press key 1 every 300 ms. Prints the ring's underruns and overflows over the load. */
-async function runLoad(page, log) {
+async function runLoad(app, page, log) {
   ensureLoadFiles()
   for (const f of LOAD_FILES) {
     const r = await page.evaluate((a) => window.api.library.addFilePaths([a.p], { kind: a.kind }), { p: resolve(MEDIA, f.name), kind: f.kind })
@@ -78,6 +89,7 @@ async function runLoad(page, log) {
   log('load: music and two ambience layers playing, warming up 6 s')
   await sleep(6000)
   const base = await ringStats(page)
+  await gapReset(app)
   if (!base) throw new Error('no ring stats from the speaker worklet (is the monitor on?)')
   const fills = []
   let presses = 0
@@ -96,6 +108,7 @@ async function runLoad(page, log) {
   const under = end.underruns - base.underruns
   const over = end.overflows - base.overflows
   console.log(`\nLoad: ${presses} presses in ${LOAD_MS / 1000} s, music + 2 ambience layers`)
+  const maxGap = await gapReport(app, 'Load')
   console.log(`load underruns ${under} overflows ${over} ring fill ms min ${Math.min(...fills)} median ${median(fills)} max ${Math.max(...fills)}`)
   if (when.length) console.log(`underrun seen at ${when.join(', ')} s into the load`)
   await page.evaluate(async () => {
@@ -104,7 +117,7 @@ async function runLoad(page, log) {
     await window.api.ambience.stop('load2')
   })
   await sleep(4000)
-  if (under > 0) process.exitCode = 1
+  if (under > 0 || maxGap > GAP_LIMIT_MS) process.exitCode = 1
 }
 
 function monitorSource() {
@@ -161,7 +174,7 @@ async function main() {
     log('setup: probe pad pinned to the global soundboard on key 1')
     await page.evaluate(() => document.activeElement?.blur())
 
-    if (LOAD) await runLoad(page, log)
+    if (LOAD) await runLoad(app, page, log)
     await page.evaluate(() => document.activeElement?.blur())
 
     const gap = await clockGap(app, page)
@@ -181,6 +194,7 @@ async function main() {
     if (!/size=|time=/.test(err)) throw new Error(`audio capture did not start:\n${err}`)
     await sleep(1500)
     const runStart = Date.now()
+    await gapReset(app)
     const presses = []
     for (let i = 0; i < PRESSES; i += 1) {
       presses.push(Date.now())
@@ -190,6 +204,7 @@ async function main() {
     await sleep(1500)
     await new Promise((res) => { ff.on('close', res); ff.stdin.write('q') })
     log(`run: ${PRESSES} presses done`)
+    await gapReport(app, 'Run')
 
     // ---- capture: first sound after each press
     const start = Number(JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-of', 'json', '-show_entries', 'stream=start_time', file],
