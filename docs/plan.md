@@ -116,7 +116,7 @@ Depends: D3, D4, R1, T1
 
 ## Milestone 2 — pad latency, then re-shoot (approved 2026-12-15)
 
-Order: P1 → P2 → P2b → P3a → P3b → P4 (only if needed) → R1 → T1 → D4 → D5.
+Order: P1 → P2 → P2b → P3a → P2c → P3b → P4 (only if needed) → R1 → T1 → D4 → D5.
 Target (owner-approved 2026-12-15): key press to local sound at 150 ms or less, measured by
 the P1 probe as the median of 10 presses. Discord delay is measured and reported, not targeted.
 Finding before P1 (code read): `src/renderer/src/pcm-player.ts` waits for about 250 ms of sound
@@ -206,10 +206,30 @@ Acceptance:
 - A warm file pad meets the 150 ms target — check: `npm run demo:latency` median — red on: the cache disabled (show it).
 - A pad over the cap still plays through the old path — check: `tests/pad-cache.test.ts` — red on: a cap that rejects instead of falls back.
 - No change for music and ambience — check: `npm test` and a `demo:drive` run — red on: a music input routed through the cache.
+- Mixer pull gaps stay at 30 ms or less in three `--load` runs (carried from P2b, where a 32 ms gap after a pad's ffmpeg start broke it) — check: `npm run demo:latency -- --load` — red on: the streaming pad path.
 Validate: workflow.json
 Risk: high
 Escalate if: memory stays over 64 MB with the cap on; the loudness of a cached pad differs from the streamed pad by more than 1 LU.
 Depends: P2b
+
+### P2c — fix: trim the speaker ring to its start buffer
+Goal: the speaker ring in `src/renderer/src/pcm-player.ts` holds about its start buffer at
+steady state, not whatever the start-up burst left in it. P2b measured a settled fill of 73 ms
+against a 40 ms start buffer, and 53–95 ms across runs. When the fill stays over the target plus
+one frame for 500 ms, drop the extra samples at a zero crossing, or over a short fade, so no
+click is heard. The preview player does not change.
+Files:
+- src/renderer/src/pcm-player.ts — the trim.
+- tests/pcm-player.test.ts — trim to target, no trim under target, no trim while the fill falls.
+- scripts/demo/latency.mjs — print the settled ring fill after the trim.
+Acceptance:
+- Settled ring fill is within 20 ms of the start buffer in three `--load` runs — check: `npm run demo:latency -- --load` — red on: the trim off (73 ms).
+- No underruns in those runs — check: same run — red on: a trim that drops to zero.
+- The trim makes no click — check: the test feeds a sine and checks no sample step over 0.1 at the cut — red on: a hard cut mid-wave.
+Validate: workflow.json
+Risk: low
+Escalate if: the trim causes underruns at any target.
+Depends: P3a
 
 ### P3b — feat: store link pads on disk at import
 Goal: when an item becomes a soundboard pad (import as Soundboard type, or added to the
@@ -229,7 +249,7 @@ Acceptance:
 Validate: workflow.json
 Risk: high
 Escalate if: the media folder would grow over 500 MB from pads alone.
-Depends: P3a
+Depends: P2c
 
 ### P4 — docs: call out the remaining pad delay
 Goal: only if P3a/P3b leave the median over 150 ms. The README and
@@ -301,6 +321,7 @@ Depends: R1
 | P2 | done | fix: shrink the speaker start buffer |
 | P2b | done | fix: clock the mixer at a steady 20 ms |
 | P3a | todo | feat: decode pads ahead of time |
+| P2c | todo | fix: trim the speaker ring to its start buffer |
 | P3b | todo | feat: store link pads on disk at import |
 | P4 | todo | docs: call out the remaining pad delay |
 | R1 | todo | feat: re-shoot at 2560×1440 on monitor 1 |
