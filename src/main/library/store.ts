@@ -291,6 +291,15 @@ export class LibraryStore {
     this.persist()
   }
 
+  /** Record or clear the stored copy of a link pad (unit P3b). The song keeps its link. */
+  setLocalCopy(songId: string, path: string | null): void {
+    const song = this.getSong(songId)
+    if (!song) return
+    if (path) song.localCopy = path
+    else delete song.localCopy
+    this.persist()
+  }
+
   deleteSong(songId: string): void {
     this.db.songs = this.db.songs.filter((s) => s.id !== songId)
     this.db.playlists.forEach((p) => {

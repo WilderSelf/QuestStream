@@ -13,6 +13,7 @@ import type {
   YtDlpStatus
 } from '../../shared/types'
 import { copyIntoMedia, removeMedia, AUDIO_EXTS } from '../library/media'
+import { PadStore, playableSong } from '../library/pad-store'
 import { buildScenePack, buildPlaylistPack, validatePack, importPack } from '../library/packs'
 import { probe, extractTrack, type ResolvedTrack } from '../bot/ytdlp'
 import { toolStatus, setCookieArgs } from '../bot/binaries'
@@ -250,6 +251,7 @@ export function registerLibraryIpc(ctx: IpcContext): void {
         stamp(track)
         broadcastLibrary()
         sendProgress({ url: clean, status: 'done', total: 1, completed: 1, addedSongIds })
+        if (opts?.kind === 'sfx') for (const id of addedSongIds) warmSong(id) // a Soundboard import is stored for instant play
         return { ok: true }
       }
 
@@ -268,6 +270,7 @@ export function registerLibraryIpc(ctx: IpcContext): void {
       }
       broadcastLibrary()
       sendProgress({ url: clean, status: 'done', total, completed, addedSongIds })
+      if (opts?.kind === 'sfx') for (const id of addedSongIds) warmSong(id)
       return { ok: true }
     } catch (err) {
       const message = (err as Error).message
@@ -367,15 +370,38 @@ export function registerLibraryIpc(ctx: IpcContext): void {
     dropUnusedPads()
     // Content-addressed media is 1:1 with its song, so deleting it orphans the file.
     if (song?.sourceType === 'local') removeMedia(mediaDir, song.url)
+    // A link pad's stored copy goes with its song. A copy stays while its song is in the library,
+    // even when no pad uses it: re-adding the pad is then instant, and one song holds one small file.
+    if (song) padStore.remove(song, (p) => store.view().songs.some((s) => s.localCopy === p))
     broadcastLibrary()
   })
 
   // ---- soundboard ----
   // Pads are decoded ahead of time (PadCache, via the bot). Decode runs in the background and a
   // press that finds no decode streams as before, so none of this can fail a press.
+  // A link pad is also stored on disk in the background (PadStore, unit P3b). Once stored, the pad
+  // plays and decodes from that file, and the song keeps its link. A failure leaves it streaming.
+  const padStore = new PadStore({
+    mediaDir,
+    getSong: (id) => store.getSong(id),
+    setCopy: (id, path) => store.setLocalCopy(id, path ?? null),
+    onFail: (song, reason) => {
+      console.error('[pad-store] download failed for', song.url, reason)
+      send(IPC.notice, {
+        message: `Could not store “${song.title}” for instant play. It will stream from its link instead.`,
+        kind: 'info'
+      })
+    },
+    onStored: (song) => {
+      bot.warmPad(playableSong(mediaDir, song))
+      broadcastLibrary()
+    }
+  })
   const warmSong = (songId: string | undefined): void => {
     const song = songId ? store.getSong(songId) : undefined
-    if (song) bot.warmPad(song)
+    if (!song) return
+    padStore.request(song)
+    bot.warmPad(playableSong(mediaDir, song))
   }
   const warmScene = (sceneId: string): void => {
     const scene = store.view().scenes.find((s) => s.id === sceneId)
@@ -414,13 +440,13 @@ export function registerLibraryIpc(ctx: IpcContext): void {
       const scene = store.view().scenes.find((s) => s.id === padRef.sceneId)
       const pad = scene?.pads?.[padRef.index]
       const song = pad && store.getSong(pad.songId)
-      if (pad && song) bot.playOneShot(song, pad.gain ?? 1, pad.duckUnderMusic ?? false)
+      if (pad && song) bot.playOneShot(playableSong(mediaDir, song), pad.gain ?? 1, pad.duckUnderMusic ?? false)
       return
     }
     const item = store.getSoundboardItem(id)
     if (!item) return
     const song = store.getSong(item.songId)
-    if (song) bot.playOneShot(song, item.gain ?? 1, item.duckUnderMusic ?? false)
+    if (song) bot.playOneShot(playableSong(mediaDir, song), item.gain ?? 1, item.duckUnderMusic ?? false)
   })
 
   // ---- playlists & scenes ----

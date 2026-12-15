@@ -43,6 +43,8 @@ export interface Song {
   sourceType?: SourceType // undefined in old libraries → migrated to 'youtube'
   effect?: string // optional DSP preset key (see main/bot/effects.ts)
   kind?: ItemKind // undefined in old libraries → migrated to 'track'
+  /** Soundboard link pads: audio stored in the media folder for instant play (unit P3b). `url` stays the link. Never exported in a pack. */
+  localCopy?: string
 }
 
 export interface Playlist {
