@@ -10,6 +10,7 @@ import {
   VoiceConnectionStatus,
   entersState,
   NoSubscriberBehavior,
+  AudioPlayerStatus,
   generateDependencyReport,
   type VoiceConnection,
   type AudioPlayer,
@@ -28,6 +29,122 @@ import type {
 } from '../../shared/types'
 import { DEFAULT_VOLUME } from '../../shared/constants'
 import { probeMark } from '../../shared/latency'
+import { nextPumpDelay, FRAME_MS } from './preview-clock'
+
+/** A pull this far behind its slot re-anchors the clock instead of bursting to catch up. */
+const MAX_LAG_MS = 100
+/** Most frames the Discord feed holds. Older frames drop first, so the feed never grows. */
+export const FEED_MAX_FRAMES = 3
+/** Frames of PCM per monitor IPC message. One frame is 20 ms. */
+const MONITOR_BATCH_FRAMES = 1
+
+interface ClockDeps {
+  now: () => number
+  setTimer: (fn: () => void, ms: number) => unknown
+  clearTimer: (t: unknown) => void
+}
+
+/**
+ * One steady 20 ms clock for the mixer. Each tick targets `start + n * 20 ms` on a monotonic
+ * clock, so a late tick shortens the next wait and no lateness adds up. setInterval would drift
+ * and clump. After a stall of more than MAX_LAG_MS the clock skips the lost slots, so a long
+ * stall does not flood the monitor and the feed with a burst.
+ */
+export class MixClock {
+  private start = 0
+  private n = 0
+  private timer: unknown = null
+  private running = false
+  private readonly deps: ClockDeps
+
+  constructor(private readonly onTick: () => void, deps?: Partial<ClockDeps>) {
+    this.deps = {
+      now: deps?.now ?? (() => performance.now()),
+      setTimer: deps?.setTimer ?? ((fn, ms) => setTimeout(fn, ms)),
+      clearTimer: deps?.clearTimer ?? ((t) => clearTimeout(t as NodeJS.Timeout))
+    }
+  }
+
+  /** Frames made since start. */
+  get frames(): number {
+    return this.n
+  }
+
+  begin(): void {
+    if (this.running) return
+    this.running = true
+    this.start = this.deps.now()
+    this.n = 0
+    this.arm()
+  }
+
+  end(): void {
+    this.running = false
+    if (this.timer !== null) this.deps.clearTimer(this.timer)
+    this.timer = null
+  }
+
+  private arm(): void {
+    const delay = nextPumpDelay(this.start, this.n, this.deps.now())
+    this.timer = this.deps.setTimer(() => {
+      this.timer = null
+      if (!this.running) return
+      const late = this.deps.now() - (this.start + this.n * FRAME_MS)
+      if (late > MAX_LAG_MS) this.start += Math.floor(late / FRAME_MS) * FRAME_MS // skip the lost slots
+      this.n++
+      this.onTick()
+      if (this.running) this.arm()
+    }, delay)
+  }
+}
+
+/**
+ * The Discord side of the mix: a small bounded queue the clock fills, read by the AudioPlayer
+ * through createAudioResource. `read()` pushes only what the queue holds. It never pushes
+ * silence, so the stream buffers hold no filler. When the player pulls with nothing queued, the
+ * player sends one silence frame itself (5 in a row stop it, which the bot restarts). One silence
+ * frame is queued first, so the player has one frame of lead and clock jitter does not starve it.
+ */
+export class MixFeed {
+  readonly source: Readable
+  private queue: Buffer[] = []
+  private wanted = false
+  dropped = 0
+
+  constructor(private readonly max = FEED_MAX_FRAMES) {
+    this.source = new Readable({
+      highWaterMark: FRAME_BYTES,
+      read: () => {
+        this.wanted = true
+        this.flush()
+      }
+    })
+    this.queue.push(Buffer.alloc(FRAME_BYTES)) // lead frame
+  }
+
+  get size(): number {
+    return this.queue.length
+  }
+
+  /** Queue one frame. When the queue is over its bound, the oldest frame drops. */
+  offer(frame: Buffer): void {
+    this.queue.push(frame)
+    while (this.queue.length > this.max) {
+      this.queue.shift()
+      this.dropped++
+    }
+    this.flush()
+  }
+
+  end(): void {
+    this.queue = []
+    this.source.push(null)
+  }
+
+  private flush(): void {
+    while (this.wanted && this.queue.length) this.wanted = this.source.push(this.queue.shift())
+  }
+}
 import { clampCrossfadeMs, DEFAULT_CROSSFADE_MS } from '../../shared/num'
 
 export declare interface DiscordBot {
@@ -62,7 +179,9 @@ export class DiscordBot extends EventEmitter {
   private player: AudioPlayer
   private resource: AudioResource | null = null
   private readonly mixer = new Mixer()
-  private mixSource: Readable | null = null
+  private feed: MixFeed | null = null
+  private readonly clock = new MixClock(() => this.mixTick())
+  private disposed = false
 
   private status: BotStatus = { state: 'disconnected' }
   private daveChecked = false // DAVE/E2EE dependency self-check runs once
@@ -86,8 +205,7 @@ export class DiscordBot extends EventEmitter {
   private readonly duckLevel = 0.3
   private readonly duckRampMs = 400
   // Randomized ambience layers (organic one-shots). The timer only *triggers* shots —
-  // it does NOT drive mixer frames (that's the AudioPlayer's job; see §5.3). Driving
-  // frames off a timer is the forbidden thing; scheduling a trigger is fine.
+  // it does NOT drive mixer frames (that's MixClock's job, see startMix).
   private randomLayers = new Map<string, RandomLayer>()
   // Slot ids of the looping ambience layers, so the heartbeat can report each one's
   // loop position (the mixer input is keyed `amb:<slotId>`).
@@ -104,24 +222,29 @@ export class DiscordBot extends EventEmitter {
   }
 
   /**
-   * Feed the mixer to the AudioPlayer once, for the app's lifetime. With
-   * NoSubscriberBehavior.Play the player keeps pulling frames at a precise 20ms
-   * cadence even with no voice connection — so it drives both the local jukebox/
-   * monitor AND Discord (when a connection is subscribed), using one stable clock.
+   * Run the mixer on one steady 20 ms clock (MixClock) for the app's lifetime. Each frame goes
+   * to the local monitor at once (Mixer.onFrame) and into the Discord feed queue. The AudioPlayer
+   * keeps pulling at its own 20 ms pace from that queue with NoSubscriberBehavior.Play, so the
+   * local jukebox and monitor also run with no voice connection.
    */
   private startMix(): void {
-    const source = new Readable({
-      highWaterMark: FRAME_BYTES,
-      read: () => {
-        source.push(this.mixer.produceFrame())
-      }
-    })
-    const resource = createAudioResource(source, {
+    this.startFeed()
+    this.clock.begin()
+  }
+
+  private mixTick(): void {
+    this.feed?.offer(this.mixer.produceFrame())
+  }
+
+  /** Make the Discord resource and give it to the player. Also used to restart a stopped player. */
+  private startFeed(): void {
+    const feed = new MixFeed()
+    const resource = createAudioResource(feed.source, {
       inputType: StreamType.Raw,
       inlineVolume: true
     })
     resource.volume?.setVolume(this.volume)
-    this.mixSource = source
+    this.feed = feed
     this.resource = resource
     this.player.play(resource)
   }
@@ -339,6 +462,13 @@ export class DiscordBot extends EventEmitter {
 
   private wirePlayer(): void {
     this.player.on('error', (err) => console.error('[player] error:', err.message))
+    // The player stops itself after 5 pulls in a row with no frame. Give it a fresh feed.
+    this.player.on('stateChange', (_old, now) => {
+      if (now.status !== AudioPlayerStatus.Idle || this.disposed) return
+      console.warn('[player] idle: restarting the Discord feed')
+      this.feed?.end()
+      this.startFeed()
+    })
     // Poll position / near-end on a heartbeat.
     this.statusTimer = setInterval(() => this.tick(), 500)
   }
@@ -659,8 +789,7 @@ export class DiscordBot extends EventEmitter {
   private attachMonitor(): void {
     this.mixer.onFrame = (frame) => {
       this.monitorBatch.push(frame)
-      if (this.monitorBatch.length >= 2) {
-        // ~40ms of PCM per IPC message → smooth delivery without being too chatty
+      if (this.monitorBatch.length >= MONITOR_BATCH_FRAMES) {
         if (probeMixedIds.length) for (const id of probeMixedIds.splice(0)) probeMark('sent', id)
         this.emit('monitorPcm', Buffer.concat(this.monitorBatch))
         this.monitorBatch = []
@@ -758,8 +887,10 @@ export class DiscordBot extends EventEmitter {
     if (this.statusTimer) clearInterval(this.statusTimer)
     for (const slotId of [...this.randomLayers.keys()]) this.clearRandomLayer(slotId)
     this.loopSlots.clear()
+    this.disposed = true
+    this.clock.end()
     this.player.stop(true)
-    this.mixSource?.push(null)
+    this.feed?.end()
     this.mixer.destroy()
     void this.disconnect()
   }

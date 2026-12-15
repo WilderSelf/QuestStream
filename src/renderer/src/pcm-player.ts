@@ -18,11 +18,12 @@ import { probeMark, probeOn } from '@shared/latency'
 
 /**
  * Start buffer by player label, in ms of sound queued before the worklet plays. Others use the default.
- * The monitor gets PCM in bursts of 100 ms (5 mixer frames) in jukebox mode, so 120 ms or less underruns
- * under load. 140 ms had zero underruns in three 60 s load runs (`npm run demo:latency -- --load`).
+ * The monitor gets one mixer frame (20 ms) per message, sent as the steady 20 ms clock makes it (unit P2b).
+ * 40 ms had zero underruns in three 60 s load runs (`npm run demo:latency -- --load`). 20 ms also had none,
+ * but that is one frame of margin, so the value keeps a second frame.
  */
 const DEFAULT_START_MS = 250
-const START_MS: Record<string, number> = { monitor: 140 }
+const START_MS: Record<string, number> = { monitor: 40 }
 
 /** Interleaved stereo sample count for a start buffer of `ms` at 48 kHz. */
 export function primeSamples(ms: number): number {
