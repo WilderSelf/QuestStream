@@ -1,30 +1,34 @@
 # QuestStream
 
-A bring-your-own-audio **mixer for tabletop game masters**. Play music from your own files or
-links, layer ambience under it, fire sound effects, and save the whole mix as a **scene** that
-one key restores. Play it on your own speakers or stream it into a Discord voice channel.
+QuestStream is a free sound mixer for people who run tabletop games. You bring the audio:
+your own files, or links from sites like YouTube. Play music, add background sound such as rain
+or a busy tavern, and fire sound effects at the right moment. Save the whole mix as a **scene**
+and bring it back later with one key. It plays on your speakers, or in a Discord voice channel.
 
 ![QuestStream with music, ambience and a sound effect loaded](docs/images/hero-live-mix.png)
 
 ## Download
 
-| System | File |
-|---|---|
-| Windows 10 or 11 (64-bit) | [`QuestStream-<version>-Setup.exe`](https://github.com/WilderSelf/QuestStream/releases/latest) |
-| Linux (x86_64) | [`QuestStream-<version>-x86_64.AppImage`](https://github.com/WilderSelf/QuestStream/releases/latest) |
+Click the link for your computer. You do not need a GitHub account.
 
-The tools that QuestStream needs are included. QuestStream updates itself.
-For the install steps, read [Install](docs/guide/install.md). macOS is not supported yet.
+| System | Download | Notes |
+|---|---|---|
+| Windows 10 or 11 (64-bit) | [QuestStream for Windows](https://github.com/WilderSelf/QuestStream/releases/download/v0.6.0/QuestStream-0.6.0-Setup.exe) | The installer is not signed yet, so Windows warns you before it runs. Click **More info**, then **Run anyway**. |
+| Linux (64-bit) | [QuestStream for Linux](https://github.com/WilderSelf/QuestStream/releases/download/v0.6.0/QuestStream-0.6.0-x86_64.AppImage) | One file, no install. Allow it to run as a program once. |
+| macOS | Not available yet | |
+
+New to this? The [install guide](docs/guide/install.md) walks you through each step.
+Everything QuestStream needs is in the download, and it updates itself after that.
 
 ## Start in four steps
 
-1. **[Install](docs/guide/install.md)** QuestStream and start it.
-2. **[Add audio](docs/guide/adding-audio.md)**: paste a link or drop audio files, and select Music, Ambience or Soundboard.
-3. **[Build a live mix](docs/guide/live-mix.md)**: queue music, layer ambience and add soundboard buttons.
-4. **[Save it as a scene](docs/guide/scenes.md)** and play it with `F1`–`F8`.
+1. **[Install](docs/guide/install.md)** QuestStream and open it.
+2. **[Add audio](docs/guide/adding-audio.md)**: paste a link or drop in audio files, then pick Music, Ambience or Soundboard.
+3. **[Build a live mix](docs/guide/live-mix.md)**: queue music, layer background sound and add sound-effect buttons.
+4. **[Save it as a scene](docs/guide/scenes.md)** and bring it back with one key (`F1` to `F8`).
 
-You do not need Discord to start. When you want to stream into a voice channel, read
-[Play into Discord](docs/guide/discord.md).
+You do not need Discord to start. QuestStream plays through your own speakers.
+To send the sound to a Discord voice channel, see [Play into Discord](docs/guide/discord.md).
 
 ## User guide
 
@@ -44,16 +48,17 @@ The guide also lists all [keyboard shortcuts](docs/guide/README.md#keyboard-shor
 
 ## Features
 
-- **Bring your own audio**: local files (MP3, FLAC, OGG, WAV) and links from YouTube, SoundCloud,
-  Bandcamp and other sites that yt-dlp supports.
-- **Live mixer**: a music queue with crossfade, ambience layers that loop or play at random
-  times, and a soundboard with hotkeys.
-- **Scenes**: save music, ambience, volumes and sound pads together. Play a scene with
-  `F1`–`F8`, or preview it so that only you hear it.
-- **Discord**: stream the full mix into a voice channel through your own bot.
-- **Remote**: control playback from a phone or a Stream Deck on your network.
-- **Share packs**: export a scene or playlist as a `.questpack` file (names and links, no audio).
-- **Local-first**: your library, audio and token stay on your computer. No account, no cloud.
+- **Your own audio**: audio files (MP3, FLAC, OGG, WAV) and links from YouTube, SoundCloud,
+  Bandcamp and many other sites.
+- **Live mixer**: a music queue that fades from one track to the next, background layers that
+  loop or play now and then, and sound-effect buttons with keyboard shortcuts.
+- **Scenes**: save music, background sound and volumes together. Play a scene with one key
+  (`F1` to `F8`), or listen to it privately first.
+- **Discord**: send the full mix to a voice channel through your own Discord bot.
+- **Remote control**: run QuestStream from your phone or a Stream Deck on the same Wi-Fi.
+- **Share scenes**: export a scene or playlist as a small `.questpack` file. It holds names and
+  links only, never audio.
+- **Private**: your library, audio and settings stay on your computer. No account, no cloud.
 
 ## Responsibility
 
@@ -131,7 +136,7 @@ and `ffmpeg` are standalone prebuilt binaries.
 
 ### Notes & caveats
 
-- Link playback depends on `yt-dlp` staying current; run `yt-dlp -U` (or re-download
-  the binary) if a source stops resolving. Local files keep working offline.
+- Link playback depends on `yt-dlp` staying current. The app checks for a newer yt-dlp and
+  offers to update it (Settings → General → Playback tools). Local files keep working offline.
 - The phone remote binds to your LAN and is gated by a private token in its pairing
   link — only share that link with people you trust on your network.

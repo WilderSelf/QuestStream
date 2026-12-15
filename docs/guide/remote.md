@@ -2,27 +2,33 @@
 
 [← Play into Discord](discord.md) · Next: [Settings →](settings.md)
 
-You can control QuestStream from a phone or a Stream Deck on the same network.
-Use it to play scenes, control playback and fire the soundboard from across the table.
+You can control QuestStream from your phone or a Stream Deck, as long as it is on the same
+Wi-Fi network as your computer. Use it to play scenes, control the music and fire sound effects
+from across the table.
 
-> The remote connection is not encrypted. Turn it on only on a network that you trust.
+> The connection between your phone and QuestStream is not encrypted. Only turn the remote on
+> at home or on another network you trust.
 
-## Pair a phone
+## Connect your phone
 
-1. Select **Settings**, then **Remote**. You can also select the Wi-Fi icon in the top bar.
-2. Select **Enable remote**.
-3. Scan the QR code with your phone camera. The code works one time and expires after a few minutes.
+1. Click the Wi-Fi icon in the top bar. (You can also open **Settings** and click the
+   **Remote** tab.)
+2. Click **Enable remote**.
+3. A QR code appears. Point your phone's camera at it and open the link.
+   The code works once and expires after a few minutes.
 
 <img src="../images/settings-remote.png" alt="Settings, Remote tab, with the Enable remote button" width="640">
 
-The phone opens a remote page in its browser. Keep the page as a bookmark.
+The remote opens in your phone's browser. Bookmark the page so you can open it again later.
 
-## Stream Deck and other HTTP clients
+## Stream Deck and other devices
 
-A Stream Deck cannot scan a QR code. Use the raw token:
+A Stream Deck cannot scan a QR code. It sends web requests instead, and it needs a **token**
+(a secret code) to prove it is allowed to.
 
-1. Open **Settings** → **Remote** and turn on the remote.
-2. Select **Reveal token** and copy the token.
-3. Send commands as `POST /api/cmd` with the header `Authorization: Bearer <token>`.
+1. Open **Settings** → **Remote** and turn the remote on.
+2. Click **Reveal token** and copy the token.
+3. Set up your Stream Deck plugin (or other tool) to send a `POST` request to `/api/cmd` with
+   the header `Authorization: Bearer <token>`.
 
-Keep the token secret. Anyone with it can control QuestStream on your network.
+Keep the token secret. Anyone on your network who has it can control QuestStream.
