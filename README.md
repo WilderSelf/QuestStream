@@ -49,7 +49,7 @@ The guide also lists all [keyboard shortcuts](docs/guide/README.md#keyboard-shor
 ## Features
 
 - **Your own audio**: audio files (MP3, FLAC, OGG, WAV) and links from YouTube, SoundCloud,
-  Bandcamp and many other sites.
+  Bandcamp and [many other sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
 - **Live mixer**: a music queue that fades from one track to the next, background layers that
   loop or play now and then, and sound-effect buttons with keyboard shortcuts.
 - **Scenes**: save music, background sound and volumes together. Play a scene with one key
