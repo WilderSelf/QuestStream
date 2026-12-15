@@ -5,12 +5,13 @@ import type { AppNotice } from '../shared/types'
 import { LibraryStore } from './library/store'
 import { seedFromLegacyProfile } from './library/migrate'
 import { mediaDirFor, sweepMediaTemp } from './library/media'
-import { missingBinaries, setDownloadedYtDlp, setCookieArgs } from './bot/binaries'
+import { missingBinaries, setDownloadedYtDlp, setCookieArgs, binaryName } from './bot/binaries'
 import { buildCookieArgs } from './bot/cookies'
 import { initAutoUpdater } from './appUpdater'
 import { DiscordBot } from './bot/DiscordBot'
 import { Config } from './config'
 import { registerIpc } from './ipc/handlers'
+import { startYtdlpScheduler } from './ipc/library'
 
 // Last-resort logging so a stray throw/rejection doesn't kill the app silently. These are
 // safety nets, not control flow — the real error handling lives at each call site.
@@ -112,7 +113,7 @@ app.whenReady().then(() => {
   const mediaDir = mediaDirFor(userData)
   sweepMediaTemp(mediaDir) // clear any orphaned import temp files from a prior crash
   // Prefer a previously-downloaded yt-dlp (from the "Update yt-dlp" action) if present.
-  setDownloadedYtDlp(join(userData, 'bin', 'yt-dlp'))
+  setDownloadedYtDlp(join(userData, 'bin', binaryName('yt-dlp', process.platform)))
   store = new LibraryStore(join(userData, 'library.json'))
   const config = new Config(join(userData, 'config.json'))
   // Apply the saved yt-dlp cookie source (if any) before the first import/playback.
@@ -130,6 +131,8 @@ app.whenReady().then(() => {
     getWindow: () => mainWindow
   })
   createWindow()
+  // yt-dlp update checks: first one ~10 s after the window loads, then every 24 h
+  startYtdlpScheduler()
   // background update checks (packaged builds only); never let a setup failure crash startup
   void initAutoUpdater(() => mainWindow).catch((e) => console.error('[update] init failed', e))
 

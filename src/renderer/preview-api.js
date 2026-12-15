@@ -132,6 +132,13 @@
         ]),
       updateYtdlp: () => Promise.resolve({ ok: true, version: '2026.06.20' })
     },
+    ytdlp: {
+      get: () => Promise.resolve({ phase: 'idle', current: '2026.06.20', latest: '2026.06.20' }),
+      check: () => Promise.resolve({ phase: 'idle', current: '2026.06.20', latest: '2026.06.20' }),
+      setAutoUpdate: (on) => Promise.resolve({ phase: 'idle', current: '2026.06.20', autoUpdate: on }),
+      dismiss: () => Promise.resolve({ phase: 'idle', current: '2026.06.20' }),
+      onStatus: noop
+    },
     cookies: {
       get: () => Promise.resolve({ mode: 'none', hasFile: false, browser: 'firefox' }),
       setMode: () => Promise.resolve({ ok: true, status: { mode: 'none', hasFile: false, browser: 'firefox' } }),

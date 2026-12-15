@@ -247,6 +247,17 @@ export interface ToolUpdateResult {
   error?: string
 }
 
+/** State of the yt-dlp self-update check. `autoUpdate`: undefined = never asked, true = silent, false = ask. */
+export type YtDlpPhase = 'idle' | 'checking' | 'available' | 'updating' | 'updated' | 'error'
+export interface YtDlpStatus {
+  phase: YtDlpPhase
+  current?: string // installed version
+  latest?: string // newest release version
+  autoUpdate?: boolean
+  silent?: boolean // with phase 'updated': the update ran without a prompt (show a notice)
+  error?: string
+}
+
 // ---- YouTube cookies (to get past "confirm you're not a bot") ----
 export type CookiesMode = 'none' | 'file' | 'browser'
 // Browsers yt-dlp can read cookies from directly (allow-listed to avoid arg injection).

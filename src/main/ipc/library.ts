@@ -8,13 +8,21 @@ import type {
   SoundboardItem,
   CookiesMode,
   CookieBrowser,
-  CookiesStatus
+  CookiesStatus,
+  ToolUpdateResult,
+  YtDlpStatus
 } from '../../shared/types'
 import { copyIntoMedia, removeMedia, AUDIO_EXTS } from '../library/media'
 import { buildScenePack, buildPlaylistPack, validatePack, importPack } from '../library/packs'
 import { probe, extractTrack, type ResolvedTrack } from '../bot/ytdlp'
 import { toolStatus, setCookieArgs } from '../bot/binaries'
-import { updateYtDlp } from '../bot/updater'
+import {
+  updateYtDlpSingleFlight,
+  currentYtDlpVersion,
+  latestYtDlpVersion,
+  decide,
+  ytDlpBusy
+} from '../bot/updater'
 import { buildCookieArgs, cookiesFilePath, isCookieBrowser } from '../bot/cookies'
 import { desktopStatus, installDesktopEntry } from '../desktop'
 import { checkForUpdates, quitAndInstall } from '../appUpdater'
@@ -33,6 +41,18 @@ async function guarded<T extends { ok: boolean }>(
   } catch (err) {
     return { ok: false, error: (err as Error).message }
   }
+}
+
+const YTDLP_FIRST_CHECK_MS = 10_000
+const YTDLP_CHECK_EVERY_MS = 24 * 60 * 60 * 1000
+
+// Set by registerLibraryIpc. index.ts calls startYtdlpScheduler() once, after the window
+// exists, so registering the handlers never starts a timer or touches the network.
+let startScheduler: (() => void) | null = null
+
+/** Start the yt-dlp update checks: one ~10 s from now, then every 24 h. Call from index.ts only. */
+export function startYtdlpScheduler(): void {
+  startScheduler?.()
 }
 
 /**
@@ -57,7 +77,70 @@ export function registerLibraryIpc(ctx: IpcContext): void {
 
   // ---- external tools (yt-dlp updater) ----
   handle(IPC.toolsGetStatus, () => toolStatus())
-  handle(IPC.toolsUpdateYtdlp, () => updateYtDlp(join(userData, 'bin')))
+
+  // ---- yt-dlp update check ----
+  // One cached status. Main pushes every change; the renderer reads it with ytdlpGet on mount.
+  let ytStatus: YtDlpStatus = { phase: 'idle' }
+  let ytDismissed = false // the user closed the prompt: stay quiet until next launch
+  const isUpdating = (): boolean => ytStatus.phase === 'updating'
+  const pushYt = (patch: Partial<YtDlpStatus>): YtDlpStatus => {
+    // versions carry over; `silent` and `error` belong to one phase and do not
+    const { current, latest, phase } = ytStatus
+    ytStatus = { phase, current, latest, ...patch, autoUpdate: config.ytdlpAutoUpdate }
+    send(IPC.ytdlpStatus, ytStatus)
+    return ytStatus
+  }
+
+  // Every update (button, banner, silent) goes through here, so only one runs at a time.
+  const runYtUpdate = async (silent: boolean): Promise<ToolUpdateResult> => {
+    pushYt({ phase: 'updating' })
+    const res = await updateYtDlpSingleFlight(join(userData, 'bin'))
+    if (res.ok) pushYt({ phase: 'updated', current: res.version, latest: res.version, silent })
+    else pushYt({ phase: 'error', error: res.error })
+    return res
+  }
+
+  const checkYtdlp = async (manual: boolean): Promise<YtDlpStatus> => {
+    if (isUpdating()) return ytStatus
+    if (manual) pushYt({ phase: 'checking' })
+    const [current, latest] = await Promise.all([currentYtDlpVersion(), latestYtDlpVersion()])
+    if (isUpdating()) return ytStatus // an update began while we waited
+    if (!latest) {
+      return manual
+        ? pushYt({ phase: 'error', current, error: 'Could not reach GitHub to check for a new version.' })
+        : pushYt({ phase: 'idle', current })
+    }
+    // A manual check always shows the result, even after the user dismissed the prompt.
+    const action = decide(config.ytdlpAutoUpdate, current, latest, manual ? false : ytDismissed)
+    if (action === 'prompt') return pushYt({ phase: 'available', current, latest })
+    if (action === 'silent-update') {
+      if (ytDlpBusy()) {
+        console.log('[yt-dlp] update skipped: yt-dlp is running. Will retry at the next check.')
+        return pushYt({ phase: 'idle', current, latest })
+      }
+      await runYtUpdate(true)
+      return ytStatus
+    }
+    return pushYt({ phase: 'idle', current, latest })
+  }
+
+  handle(IPC.toolsUpdateYtdlp, () => runYtUpdate(false))
+  handle(IPC.ytdlpGet, () => ytStatus)
+  handle(IPC.ytdlpCheck, () => checkYtdlp(true))
+  handle(IPC.ytdlpSetAuto, (_e, on: boolean) => {
+    config.ytdlpAutoUpdate = !!on
+    return pushYt({ silent: ytStatus.silent, error: ytStatus.error })
+  })
+  handle(IPC.ytdlpDismiss, () => {
+    ytDismissed = true
+    return pushYt(ytStatus.phase === 'available' ? { phase: 'idle' } : { silent: ytStatus.silent, error: ytStatus.error })
+  })
+
+  startScheduler = () => {
+    const tick = (): void => void checkYtdlp(false).catch((e) => console.error('[yt-dlp] check failed', e))
+    setTimeout(tick, YTDLP_FIRST_CHECK_MS).unref()
+    setInterval(tick, YTDLP_CHECK_EVERY_MS).unref()
+  }
 
   // ---- YouTube cookies (bypass the "confirm you're not a bot" wall) ----
   const cookieStatus = (): CookiesStatus => ({

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { ToolUpdateResult } from '../../shared/types'
-import { setDownloadedYtDlp, SPAWN_ENV } from './binaries'
+import { setDownloadedYtDlp, ytDlp, SPAWN_ENV } from './binaries'
 import { atomicWriteFile } from '../fsutil'
 
 const RELEASE_BASE = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
@@ -41,7 +41,7 @@ function localName(): string {
   return process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp'
 }
 
-function probeVersion(path: string): Promise<string | undefined> {
+export function probeVersion(path: string): Promise<string | undefined> {
   return new Promise((resolve) => {
     try {
       const child = spawn(path, ['--version'], { env: SPAWN_ENV })
@@ -85,4 +85,100 @@ export async function updateYtDlp(toolsDir: string): Promise<ToolUpdateResult> {
   } catch (err) {
     return { ok: false, error: (err as Error).message }
   }
+}
+
+// ---- version check -------------------------------------------------------------------
+
+const LATEST_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest'
+
+/** The release tag in a GitHub `/releases/tag/<tag>` URL, or null for any other URL. */
+export function parseTagFromUrl(url: string): string | null {
+  const m = /\/releases\/tag\/(\d[0-9A-Za-z.]*)\/?$/.exec(url)
+  return m ? m[1] : null
+}
+
+/** True when version `a` is newer than `b`. Compares each dot segment as a number. */
+export function isNewerVersion(a: string, b: string): boolean {
+  const pa = a.split('.').map((n) => parseInt(n, 10) || 0)
+  const pb = b.split('.').map((n) => parseInt(n, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (d !== 0) return d > 0
+  }
+  return false
+}
+
+export type UpdateDecision = 'silent-update' | 'prompt' | 'none'
+
+/**
+ * What to do about a newer release. `autoUpdate`: true = update silently, false or
+ * undefined (never asked) = prompt. After the user dismisses the prompt, do nothing
+ * until the next launch.
+ */
+export function decide(
+  autoUpdate: boolean | undefined,
+  current: string | undefined,
+  latest: string,
+  dismissed: boolean
+): UpdateDecision {
+  if (dismissed) return 'none'
+  if (current && !isNewerVersion(latest, current)) return 'none'
+  return autoUpdate === true ? 'silent-update' : 'prompt'
+}
+
+/** The newest yt-dlp release version, or null when it can't be read. */
+export async function latestYtDlpVersion(): Promise<string | null> {
+  try {
+    const res = await fetch(LATEST_URL, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(10_000)
+    })
+    return parseTagFromUrl(res.url)
+  } catch {
+    return null
+  }
+}
+
+/** The version of the yt-dlp the app would run now, or undefined if it will not run. */
+export function currentYtDlpVersion(): Promise<string | undefined> {
+  return probeVersion(ytDlp())
+}
+
+// ---- one update at a time ------------------------------------------------------------
+
+let inflight: Promise<ToolUpdateResult> | null = null
+
+/** Manual, banner and silent updates all call this. Callers that overlap share one run. */
+export function updateYtDlpSingleFlight(
+  toolsDir: string,
+  run: (dir: string) => Promise<ToolUpdateResult> = updateYtDlp
+): Promise<ToolUpdateResult> {
+  if (!inflight) {
+    inflight = run(toolsDir).finally(() => {
+      inflight = null
+    })
+  }
+  return inflight
+}
+
+// ---- running-process count -----------------------------------------------------------
+
+let running = 0
+
+/** Count a spawned yt-dlp child until it exits. Windows cannot replace a running yt-dlp.exe. */
+export function trackYtDlpChild(child: { once(ev: 'close' | 'error', fn: () => void): unknown }): void {
+  running++
+  let done = false
+  const end = (): void => {
+    if (done) return
+    done = true
+    running--
+  }
+  child.once('close', end)
+  child.once('error', end)
+}
+
+export function ytDlpBusy(): boolean {
+  return running > 0
 }

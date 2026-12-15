@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { ytDlp, cookieArgs, YT_CLIENT_ARGS, SPAWN_ENV } from './binaries'
+import { trackYtDlpChild } from './updater'
 import type { SourceType } from '../../shared/types'
 
 export interface ResolvedTrack {
@@ -44,6 +45,7 @@ export interface YtdlpJson {
 function run(args: string[], timeoutMs = 60_000): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(ytDlp(), args, { windowsHide: true, env: SPAWN_ENV })
+    trackYtDlpChild(child)
     // Collect stdout as Buffers and decode once — a per-chunk toString() can split a
     // multibyte UTF-8 char across a chunk boundary and corrupt non-ASCII titles.
     const out: Buffer[] = []
