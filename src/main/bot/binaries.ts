@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, delimiter } from 'node:path'
 import { homedir } from 'node:os'
 import type { ToolStatus } from '../../shared/types'
 
@@ -24,6 +24,40 @@ function detectBundledBinDir(): string | null {
 /** Directory of bundled external tools when packaged, else null. */
 export const BIN_DIR = detectBundledBinDir()
 
+/** Executable file name for a tool: Windows needs the `.exe` suffix. */
+export function binaryName(name: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' ? `${name}.exe` : name
+}
+
+/** Places to look for a tool, best first. Unix-only locations are skipped on Windows. */
+export function binaryCandidates(
+  name: string,
+  binDir: string | null,
+  home: string,
+  platform: NodeJS.Platform
+): string[] {
+  const file = binaryName(name, platform)
+  const list: (string | null)[] = [binDir ? join(binDir, file) : null]
+  if (platform !== 'win32') {
+    list.push(join(home, '.local', 'bin', file), join('/usr/local/bin', file), join('/usr/bin', file))
+  }
+  return list.filter((p): p is string => !!p)
+}
+
+/**
+ * Copy of `env` with `extraDirs` put before the existing PATH. Windows may name the key
+ * `Path`, so find it case-insensitively and keep its name and value.
+ */
+export function buildSpawnEnv(
+  env: NodeJS.ProcessEnv,
+  extraDirs: string[],
+  pathDelimiter: string
+): NodeJS.ProcessEnv {
+  const key = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'
+  const merged = [...extraDirs, env[key] ?? ''].filter(Boolean).join(pathDelimiter)
+  return { ...env, [key]: merged }
+}
+
 /**
  * Resolve an external binary. GUI-launched Electron may not inherit the login
  * shell PATH, so we check the bundled dir and explicit install locations before
@@ -33,16 +67,11 @@ function resolveBinary(name: string, envVar: string): string {
   const fromEnv = process.env[envVar]
   if (fromEnv && existsSync(fromEnv)) return fromEnv
 
-  const candidates = [
-    BIN_DIR ? join(BIN_DIR, name) : null,
-    join(homedir(), '.local', 'bin', name),
-    join('/usr/local/bin', name),
-    join('/usr/bin', name)
-  ].filter((p): p is string => !!p)
+  const candidates = binaryCandidates(name, BIN_DIR, homedir(), process.platform)
   for (const c of candidates) {
     if (existsSync(c)) return c
   }
-  return name // last resort: rely on PATH
+  return binaryName(name, process.platform) // last resort: rely on PATH
 }
 
 export const YT_DLP = resolveBinary('yt-dlp', 'QUESTSTREAM_YTDLP_PATH')
@@ -121,7 +150,5 @@ export const YT_CLIENT_ARGS: string[] = []
 // PATH for spawned yt-dlp/ffmpeg so they find each other and deno (yt-dlp's JS runtime
 // for some YouTube formats), whether bundled (packaged) or in ~/.local/bin (dev). Shell
 // env does not reliably propagate to GUI-launched Electron, so we build it explicitly.
-const EXTRA_PATH = [BIN_DIR, join(homedir(), '.local', 'bin')]
-  .filter((p): p is string => !!p)
-  .join(':')
-export const SPAWN_ENV = { ...process.env, PATH: `${EXTRA_PATH}:${process.env.PATH ?? ''}` }
+const EXTRA_PATH = [BIN_DIR, join(homedir(), '.local', 'bin')].filter((p): p is string => !!p)
+export const SPAWN_ENV = buildSpawnEnv(process.env, EXTRA_PATH, delimiter)
