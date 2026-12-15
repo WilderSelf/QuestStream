@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="995" viewBox="0 0 460 995">
+  <!-- A plain phone bezel. The screen hole is 412x915 at (24, 40). It is transparent. -->
+  <path fill="#1b1d22" fill-rule="evenodd"
+    d="M56 0H404A56 56 0 0 1 460 56V939A56 56 0 0 1 404 995H56A56 56 0 0 1 0 939V56A56 56 0 0 1 56 0Z
+       M52 40H408A28 28 0 0 1 436 68V927A28 28 0 0 1 408 955H52A28 28 0 0 1 24 927V68A28 28 0 0 1 52 40Z"/>
+  <rect x="1.5" y="1.5" width="457" height="992" rx="54.500" ry="54.500" fill="none" stroke="#3b4252" stroke-width="3"/>
+  <rect x="190" y="16" width="80" height="8" rx="4" fill="#0e0f12"/>
+</svg>

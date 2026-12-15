@@ -18,19 +18,19 @@ import {
 } from './drive.mjs'
 
 export const RAW = resolve(DEMO_OUT, 'raw')
-const FRAMES = resolve(RAW, 'frames')
-const AUDIO = resolve(RAW, 'audio.mkv')
+export const FRAMES = resolve(RAW, 'frames')
+export const AUDIO = resolve(RAW, 'audio.mkv')
 export const TAKE = resolve(RAW, 'take.json')
 export const OUTPUT = resolve(RAW, 'desktop.mp4')
-const FPS = 30
-const WIDTH = 1920
-const HEIGHT = 1080
+export const FPS = 30
+export const WIDTH = 1920
+export const HEIGHT = 1080
 // Fixed audio correction, in milliseconds. Positive moves the sound later, negative earlier.
 // Set from the sync probe if it reads a steady offset (README, "Sync"). The default -32 is the
 // mean of three takes on 2026-12-15 (+28.6, +24.3, +41.8 ms, sound late).
 export const AUDIO_SHIFT_MS = Number(process.env.DEMO_AUDIO_SHIFT_MS ?? -32)
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** The monitor of the default output, for example `alsa_output.pci-....analog-stereo.monitor`. */
 function monitorSource() {
@@ -40,7 +40,7 @@ function monitorSource() {
 }
 
 /** Start ffmpeg on the monitor. Pulse timestamps are wall-clock, and -copyts keeps them. */
-async function startAudio(log) {
+export async function startAudio(log) {
   const source = monitorSource()
   log(`audio: capturing ${source}`)
   const ff = spawn('ffmpeg', [
@@ -63,18 +63,18 @@ async function startAudio(log) {
 }
 
 /** Start the screencast. Saves each JPEG frame with its arrival time in epoch milliseconds. */
-async function startVideo(page) {
-  rmSync(FRAMES, { recursive: true, force: true })
-  mkdirSync(FRAMES, { recursive: true })
+export async function startVideo(page, { dir = FRAMES, size = { width: WIDTH, height: HEIGHT } } = {}) {
+  rmSync(dir, { recursive: true, force: true })
+  mkdirSync(dir, { recursive: true })
   const times = []
   let n = 0
   const sc = await page.screencast.start({
-    size: { width: WIDTH, height: HEIGHT },
+    size,
     quality: 95,
     onFrame: ({ data, timestamp }) => {
       const name = `f${String(n).padStart(6, '0')}.jpg`
       n += 1
-      writeFileSync(resolve(FRAMES, name), data)
+      writeFileSync(resolve(dir, name), data)
       times.push({ name, t: timestamp })
     }
   })
@@ -84,40 +84,53 @@ async function startVideo(page) {
 const probeJson = (file, args) =>
   JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-of', 'json', ...args, file], { encoding: 'utf8' }))
 
-/** Join frames and audio. Frames become a constant-rate video. Audio is aligned by wall-clock. */
-export function mux(take) {
+/**
+ * Join frames and audio. Frames become a constant-rate video. Audio is aligned by wall-clock.
+ * Options (the phone recorder passes them): `frameDir` (relative to demo-out/raw), `output`,
+ * `startMs` (time zero, default the first frame), `audio` (false for a silent clip), `width`
+ * and `height`. Two clips muxed with the same `startMs` and the same stop time share a timeline.
+ */
+export function mux(take, opts = {}) {
+  const { frameDir = 'frames', output = OUTPUT, audio = true, width = WIDTH, height = HEIGHT } = opts
   const frames = take.frames
+  const startMs = opts.startMs ?? frames[0].t
   // Concat list: each frame lasts until the next one. The last frame lasts to the stop time.
+  // The first frame also covers any gap between the start time and its arrival.
   const lines = ['ffconcat version 1.0']
   frames.forEach((f, i) => {
+    const from = i === 0 ? startMs : f.t
     const next = i + 1 < frames.length ? frames[i + 1].t : take.videoStopMs
-    const dur = Math.max(0.001, (next - f.t) / 1000)
-    lines.push(`file frames/${f.name}`, `duration ${dur.toFixed(4)}`)
+    const dur = Math.max(0.001, (next - from) / 1000)
+    lines.push(`file ${frameDir}/${f.name}`, `duration ${dur.toFixed(4)}`)
   })
-  lines.push(`file frames/${frames.at(-1).name}`)
-  const list = resolve(RAW, 'frames.txt')
+  lines.push(`file ${frameDir}/${frames.at(-1).name}`)
+  const list = resolve(RAW, `${frameDir}.txt`)
   writeFileSync(list, lines.join('\n') + '\n')
+  const durS = (take.videoStopMs - startMs) / 1000
+  const vf = `[0:v]fps=${FPS},scale=${width}:${height},format=yuv420p[v]`
+  let info = { videoStartMs: startMs }
+  const args = ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list]
 
-  // Audio time zero is the first video frame. The audio file keeps wall-clock stamps.
-  const first = probeJson(AUDIO, ['-show_entries', 'stream=start_time'])
-  const audioStartMs = Number(first.streams[0].start_time) * 1000
-  const shiftMs = frames[0].t - audioStartMs - AUDIO_SHIFT_MS - Number(process.env.DEMO_AUDIO_DELAY_MS ?? 0)
-  const durS = (take.videoStopMs - frames[0].t) / 1000
-  // atrim drops the audio before the first frame. adelay pads when the audio starts late.
-  const afilter = shiftMs >= 0
-    ? `atrim=start=${(shiftMs / 1000).toFixed(4)},asetpts=PTS-STARTPTS,apad`
-    : `adelay=${Math.round(-shiftMs)}:all=1,apad`
-  execFileSync('ffmpeg', [
-    '-hide_banner', '-loglevel', 'error', '-y',
-    '-f', 'concat', '-safe', '0', '-i', list,
-    '-i', AUDIO,
-    '-filter_complex',
-    `[0:v]fps=${FPS},scale=${WIDTH}:${HEIGHT},format=yuv420p[v];[1:a]${afilter}[a]`,
-    '-map', '[v]', '-map', '[a]', '-t', durS.toFixed(3),
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-r', String(FPS), '-fps_mode', 'cfr',
-    '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', OUTPUT
-  ], { stdio: 'inherit' })
-  return { audioStartMs, videoStartMs: frames[0].t, shiftMs }
+  if (audio) {
+    // Audio time zero is the first video frame. The audio file keeps wall-clock stamps.
+    const first = probeJson(AUDIO, ['-show_entries', 'stream=start_time'])
+    const audioStartMs = Number(first.streams[0].start_time) * 1000
+    const shiftMs = startMs - audioStartMs - AUDIO_SHIFT_MS - Number(process.env.DEMO_AUDIO_DELAY_MS ?? 0)
+    // atrim drops the audio before the first frame. adelay pads when the audio starts late.
+    const afilter = shiftMs >= 0
+      ? `atrim=start=${(shiftMs / 1000).toFixed(4)},asetpts=PTS-STARTPTS,apad`
+      : `adelay=${Math.round(-shiftMs)}:all=1,apad`
+    args.push('-i', AUDIO, '-filter_complex', `${vf};[1:a]${afilter}[a]`, '-map', '[v]', '-map', '[a]')
+    info = { audioStartMs, videoStartMs: startMs, shiftMs }
+  } else {
+    args.push('-filter_complex', vf, '-map', '[v]')
+  }
+  args.push('-t', durS.toFixed(3), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
+    '-r', String(FPS), '-fps_mode', 'cfr')
+  if (audio) args.push('-c:a', 'aac', '-b:a', '192k')
+  args.push('-movflags', '+faststart', output)
+  execFileSync('ffmpeg', args, { stdio: 'inherit' })
+  return info
 }
 
 async function main() {
