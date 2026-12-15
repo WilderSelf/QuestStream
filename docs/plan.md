@@ -272,7 +272,7 @@ Depends: R1
 | D3 | done | feat: record the phone remote |
 | [OWNER] D4 | todo | Discord demo account and bot |
 | D5 | todo | feat: cut the reel |
-| P1 | todo | feat: add a pad latency probe |
+| P1 | done | feat: add a pad latency probe |
 | P2 | todo | fix: shrink the speaker start buffer |
 | P3a | todo | feat: decode pads ahead of time |
 | P3b | todo | feat: store link pads on disk at import |

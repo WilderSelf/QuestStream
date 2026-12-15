@@ -14,6 +14,7 @@
  */
 import { clamp01 } from '@shared/num'
 import { DEFAULT_VOLUME } from '@shared/constants'
+import { probeMark, probeOn } from '@shared/latency'
 
 const WORKLET_SRC = `
 class PCMRing extends AudioWorkletProcessor {
@@ -29,8 +30,12 @@ class PCMRing extends AudioWorkletProcessor {
     this._underruns = 0
     this._overflows = 0
     this._proc = 0
+    this._written = 0                           // probe: interleaved samples ever queued
+    this._probeAt = -1                          // probe: queue index of the first pad sample
     this.port.onmessage = (e) => {
       const d = e.data
+      if (!(d instanceof Float32Array)) { this._probeAt = d.probeAt; return } // probe marker
+      this._written += d.length
       const cap = this._cap, buf = this._buf
       for (let i = 0; i < d.length; i++) {
         buf[this._w] = d[i]
@@ -52,6 +57,14 @@ class PCMRing extends AudioWorkletProcessor {
     if (!this._primed) {
       if (this._count < this._prime) { ch0.fill(0); ch1.fill(0); return true }
       this._primed = true
+    }
+    if (this._probeAt >= 0) {                   // probe: report when the marked sample is read
+      const readTotal = this._written - this._count
+      if (this._probeAt < readTotal + frames * 2) {
+        const off = Math.max(0, (this._probeAt - readTotal) >> 1)
+        this.port.postMessage({ probe: { frame: currentFrame + off } })
+        this._probeAt = -1
+      }
     }
     const cap = this._cap, buf = this._buf
     for (let i = 0; i < frames; i++) {
@@ -81,6 +94,10 @@ export class PcmPlayer {
   private localVolume = DEFAULT_VOLUME // independent volume for THIS local path (NOT the Discord send level)
   private sinkId = '' // chosen output device ('' = system default)
   private starting = false
+  // Latency probe state (only used when probeOn()).
+  private probeWritten = 0 // interleaved samples sent to the worklet so far
+  private probeQuiet = 0 // interleaved samples in a row below the pad threshold
+  private probeSeq = 0
 
   /** `label` only prefixes console diagnostics (e.g. '[monitor]', '[preview]'). */
   constructor(private readonly label: string) {}
@@ -125,6 +142,7 @@ export class PcmPlayer {
       // Warn only if the buffer actually starves/overflows (real clock drift).
       let lastBad = 0
       node.port.onmessage = (e) => {
+        if (e.data?.probe) this.probeWorklet(ctx, e.data.probe.frame)
         const s = e.data?.stats
         if (!s) return
         const bad = s.underruns + s.overflows
@@ -197,6 +215,31 @@ export class PcmPlayer {
     const n = bytes.byteLength >> 1 // int16 sample count
     const f = new Float32Array(n)
     for (let i = 0; i < n; i++) f[i] = view.getInt16(i * 2, true) / 32768
+    if (probeOn()) this.probeScan(f)
     this.node.port.postMessage(f, [f.buffer])
+    this.probeWritten += n
+  }
+
+  /** Probe: find the first sound after at least 0.5 s of quiet and tell the worklet to report it. */
+  private probeScan(f: Float32Array): void {
+    for (let i = 0; i < f.length; i++) {
+      if (Math.abs(f[i]) > 0.001) {
+        if (this.probeQuiet >= 48000) {
+          this.node?.port.postMessage({ probeAt: this.probeWritten + i })
+        }
+        this.probeQuiet = 0
+      } else this.probeQuiet++
+    }
+  }
+
+  /** Probe: map the worklet's sample time to wall-clock ms. The output timestamp pairs a context time with a clock time. */
+  private probeWorklet(ctx: AudioContext, frame: number): void {
+    const ts = ctx.getOutputTimestamp()
+    const speakerMs = performance.timeOrigin + (ts.performanceTime ?? 0) + (frame / ctx.sampleRate - (ts.contextTime ?? 0)) * 1000
+    const id = `pad:${++this.probeSeq}`
+    const outMs = ctx.outputLatency * 1000
+    probeMark('worklet', id, speakerMs - outMs)
+    probeMark('speaker', id, speakerMs)
+    console.log(`[probe] latency ${id} output=${outMs.toFixed(1)} base=${(ctx.baseLatency * 1000).toFixed(1)}`)
   }
 }

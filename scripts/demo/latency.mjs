@@ -1,0 +1,182 @@
+// Pad latency probe driver. `npm run demo:latency` (build first, sandbox off).
+//
+// Starts the built app in the demo profile with QS_LATENCY_PROBE=1, imports the chains clip as an
+// audio file, pins it to the global soundboard on key 1 (like a file pad in the real app), then
+// presses key 1 ten times, 3 s apart. The app prints one `[probe] <stage> <id> <wall ms>` line per
+// stage. The same run is recorded from the default sink monitor. The script prints the median of
+// each stage, counted from the key press, and the median from the capture.
+// See scripts/demo/README.md. Exit code 0 when the speaker time (last stage plus output latency) and the capture agree within 40 ms.
+import { spawn, spawnSync, execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { launchDemoApp, makeLog, acceptDisclaimer, DEMO_OUT } from './drive.mjs'
+
+const REPO = resolve(DEMO_OUT, '..')
+const MEDIA = resolve(DEMO_OUT, 'media')
+const RAW = resolve(DEMO_OUT, 'raw')
+const PRESSES = 10
+const GAP_MS = 3000
+const AGREE_MS = 40
+const CHAINS_URL = 'https://www.youtube.com/watch?v=JpA620wcPxA'
+const CHAINS_FILE = resolve(MEDIA, 'Horror Chains Rattle Sound Effect.mp3')
+// The full clip is 14 s. Presses 3 s apart would overlap, and the capture could not tell where
+// one sound starts. The probe pad is the first 2 s of it. It takes the same path in the app.
+const PAD_FILE = resolve(MEDIA, 'latency-probe-pad.mp3')
+const STAGES = ['trigger', 'spawn', 'byte', 'mixed', 'sent', 'worklet', 'speaker']
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const median = (a) => { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
+
+function ensurePadFile(log) {
+  mkdirSync(MEDIA, { recursive: true })
+  if (existsSync(PAD_FILE)) return
+  if (!existsSync(CHAINS_FILE)) {
+    log('setup: downloading the chains clip to demo-out/media (once)')
+    execFileSync(resolve(REPO, 'bin/yt-dlp'), [
+      '--ffmpeg-location', resolve(REPO, 'bin'), '--no-playlist', '-x', '--audio-format', 'mp3',
+      '-o', resolve(MEDIA, 'Horror Chains Rattle Sound Effect.%(ext)s'), CHAINS_URL
+    ], { stdio: 'ignore', timeout: 240_000 })
+  }
+  execFileSync(resolve(REPO, 'bin/ffmpeg'), ['-y', '-loglevel', 'error', '-i', CHAINS_FILE, '-t', '2', PAD_FILE])
+}
+
+function monitorSource() {
+  const sink = execFileSync('pactl', ['get-default-sink'], { encoding: 'utf8' }).trim()
+  if (!sink) throw new Error('pactl reports no default sink')
+  return `${sink}.monitor`
+}
+
+/** Compare the main-process clock with the renderer clock. Returns the smallest gap in ms. */
+async function clockGap(app, page) {
+  let best = Infinity
+  for (let i = 0; i < 30; i += 1) {
+    const a = await app.evaluate(() => Date.now())
+    const r = await page.evaluate(() => performance.timeOrigin + performance.now())
+    const b = await app.evaluate(() => Date.now())
+    best = Math.min(best, Math.abs(r - (a + b) / 2) - (b - a) / 2)
+  }
+  return Math.max(0, best)
+}
+
+async function main() {
+  const log = makeLog()
+  ensurePadFile(log)
+  mkdirSync(RAW, { recursive: true })
+  const lines = [] // { stage, id, ms }
+  const outputs = [] // renderer: output and base latency in ms
+  const onText = (text) => {
+    for (const l of text.split('\n')) {
+      let m = /^\[probe\] (\w+) (\S+) ([\d.]+)$/.exec(l.trim())
+      if (m) lines.push({ stage: m[1], id: m[2], ms: Number(m[3]) })
+      m = /^\[probe\] latency \S+ output=([\d.]+) base=([\d.]+)$/.exec(l.trim())
+      if (m) outputs.push({ output: Number(m[1]), base: Number(m[2]) })
+    }
+  }
+  let app
+  try {
+    const env = { ...process.env, XDG_CONFIG_HOME: resolve(DEMO_OUT, 'xdg-config'), QS_LATENCY_PROBE: '1' }
+    const started = await launchDemoApp({ env })
+    app = started.app
+    const page = started.page
+    app.on('console', (m) => onText(m.text()))
+    page.on('console', (m) => onText(m.text()))
+    await page.evaluate(() => { globalThis.__QS_LATENCY_PROBE = true })
+    await acceptDisclaimer(page, log)
+    const res = await page.evaluate((p) => window.api.library.addFilePaths([p], { kind: 'sfx' }), PAD_FILE)
+    if (!res.ok || res.added !== 1) throw new Error(`file import failed: ${JSON.stringify(res)}`)
+    await page.evaluate(async () => {
+      const lib = await window.api.library.get()
+      const song = lib.songs.find((x) => /latency-probe-pad/i.test(x.title))
+      if (!song) throw new Error('probe pad is not in the library')
+      const item = await window.api.soundboard.add(song.id)
+      await window.api.soundboard.update(item.id, { hotkey: '1' })
+    })
+    log('setup: probe pad pinned to the global soundboard on key 1')
+    await page.evaluate(() => document.activeElement?.blur())
+
+    const gap = await clockGap(app, page)
+    log(`clock: main and renderer wall clocks differ by ${gap.toFixed(1)} ms (limit 5 ms)`)
+    if (gap > 5) throw new Error(`the renderer and main clocks differ by ${gap.toFixed(1)} ms`)
+
+    // One warm-up press, not counted: the first press of a session loads the codec and the cache.
+    await page.keyboard.press('1')
+    await sleep(GAP_MS + 1000)
+
+    const file = resolve(RAW, 'latency-audio.mkv')
+    const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-i', monitorSource(),
+      '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', file], { stdio: ['pipe', 'ignore', 'pipe'] })
+    let err = ''
+    ff.stderr.on('data', (d) => { err += d })
+    for (let i = 0; i < 100 && !/size=|time=/.test(err); i += 1) await sleep(50)
+    if (!/size=|time=/.test(err)) throw new Error(`audio capture did not start:\n${err}`)
+    await sleep(1500)
+    const runStart = Date.now()
+    const presses = []
+    for (let i = 0; i < PRESSES; i += 1) {
+      presses.push(Date.now())
+      await page.keyboard.press('1')
+      await sleep(GAP_MS)
+    }
+    await sleep(1500)
+    await new Promise((res) => { ff.on('close', res); ff.stdin.write('q') })
+    log(`run: ${PRESSES} presses done`)
+
+    // ---- capture: first sound after each press
+    const start = Number(JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-of', 'json', '-show_entries', 'stream=start_time', file],
+      { encoding: 'utf8' })).streams[0].start_time)
+    const sd = spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', file, '-af', 'silencedetect=noise=-60dB:d=0.02', '-f', 'null', '-'],
+      { encoding: 'utf8', maxBuffer: 1 << 28 })
+    const ends = [...sd.stderr.matchAll(/silence_end: ([\d.]+)/g)].map((m) => Number(m[1]))
+      .map((e) => (e > 1e6 ? e * 1000 : (start + e) * 1000))
+    if (start < 1e6) throw new Error(`capture clock is not wall-clock (start_time ${start}); cannot compare`)
+    const capture = presses.map((p) => {
+      const e = ends.find((x) => x >= p - 50)
+      if (e === undefined || e - p > GAP_MS) throw new Error(`no sound found after press at ${p}`)
+      return e - p
+    })
+
+    // ---- stage lines, paired by order after the run start
+    const per = Object.fromEntries(STAGES.map((s) => [s, []]))
+    for (const s of STAGES) {
+      const got = lines.filter((l) => l.stage === s && l.ms >= runStart - 50 && (s === 'worklet' || s === 'speaker' || l.id.startsWith('sfx:')))
+      if (got.length !== PRESSES) throw new Error(`stage ${s}: expected ${PRESSES} lines, got ${got.length}`)
+      got.sort((a, b) => a.ms - b.ms)
+      got.forEach((l, i) => per[s].push(l.ms - presses[i]))
+    }
+    const outLat = median(outputs.filter((_, i) => i >= outputs.length - PRESSES).map((o) => o.output))
+    const baseLat = median(outputs.slice(-PRESSES).map((o) => o.base))
+
+    // ---- table
+    const rows = []
+    let prev = 0
+    for (const s of STAGES.slice(0, 6)) {
+      const m = median(per[s])
+      rows.push([s, m, m - prev, Math.min(...per[s]), Math.max(...per[s])])
+      prev = m
+    }
+    const capM = median(capture)
+    console.log('\nPad latency, key press to stage (median of 10 presses, ms)')
+    console.log('stage      from press   step    min    max')
+    for (const [s, m, step, lo, hi] of rows) {
+      console.log(`${s.padEnd(10)} ${m.toFixed(0).padStart(9)} ${step.toFixed(0).padStart(6)} ${lo.toFixed(0).padStart(6)} ${hi.toFixed(0).padStart(6)}`)
+    }
+    const sp = median(per.speaker)
+    console.log(`speaker    ${sp.toFixed(0).padStart(9)}  (worklet sample at the output device: worklet + output latency)`)
+    console.log(`capture    ${capM.toFixed(0).padStart(9)}  (PipeWire monitor, first sound above -60 dB; min ${Math.min(...capture).toFixed(0)}, max ${Math.max(...capture).toFixed(0)})`)
+    console.log(`output latency (AudioContext.outputLatency): ${outLat.toFixed(1)} ms, base latency: ${baseLat.toFixed(1)} ms`)
+    // The worklet is not the speaker: the sound still crosses the output latency. So the check
+    // uses the speaker time (worklet + output latency). The raw worklet gap is printed too.
+    const wl = rows[5][1]
+    const diff = Math.abs(capM - sp)
+    console.log(`worklet vs capture: ${Math.abs(capM - wl).toFixed(0)} ms apart (the output latency is the rest)`)
+    console.log(`speaker ${sp.toFixed(0)} ms vs capture ${capM.toFixed(0)} ms: differ by ${diff.toFixed(0)} ms (limit ${AGREE_MS} ms): ${diff <= AGREE_MS ? 'OK' : 'FAIL'}`)
+    if (diff > AGREE_MS) process.exitCode = 1
+  } catch (e) {
+    console.error('[latency] FAILED:', e)
+    process.exitCode = 1
+  } finally {
+    await app?.close().catch(() => {})
+  }
+}
+
+await main()

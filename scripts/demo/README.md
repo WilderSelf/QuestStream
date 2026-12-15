@@ -103,6 +103,15 @@ if it shows an error, for example a pairing error.
 `record.mjs` exports `startAudio`, `startVideo` and `mux` for this script. `mux` takes
 `frameDir`, `output`, `startMs`, `audio`, `width` and `height`.
 
+## Measure pad latency
+
+Run `npm run build && npm run demo:latency` with the sound of other apps off.
+
+- The script presses key 1 ten times, 3 s apart, after one warm-up press. The pad is a 2 s cut of the chains clip, stored in `demo-out/media/latency-probe-pad.mp3`.
+- With `QS_LATENCY_PROBE=1` the app logs one `[probe]` line per stage of each press. The script prints the median time from the key press to each stage.
+- The `capture` row comes from the PipeWire output monitor. The script compares it with the `speaker` row and fails if they differ by more than 40 ms.
+- The milestone-2 target is a median of 150 ms or less for `capture` (`docs/plan.md`).
+
 ## Output
 Everything goes under `demo-out/`, which git ignores. Raw takes are in `demo-out/raw/`
 (`desktop.mp4`, `phone.mp4`, `phone-desktop.mp4`, `take.json`, and the work files `audio.mkv`, `frames/`).
