@@ -16,16 +16,30 @@ import { clamp01 } from '@shared/num'
 import { DEFAULT_VOLUME } from '@shared/constants'
 import { probeMark, probeOn } from '@shared/latency'
 
-const WORKLET_SRC = `
+/**
+ * Start buffer by player label, in ms of sound queued before the worklet plays. Others use the default.
+ * The monitor gets PCM in bursts of 100 ms (5 mixer frames) in jukebox mode, so 120 ms or less underruns
+ * under load. 140 ms had zero underruns in three 60 s load runs (`npm run demo:latency -- --load`).
+ */
+const DEFAULT_START_MS = 250
+const START_MS: Record<string, number> = { monitor: 140 }
+
+/** Interleaved stereo sample count for a start buffer of `ms` at 48 kHz. */
+export function primeSamples(ms: number): number {
+  return Math.floor((ms / 1000) * 48000) * 2
+}
+
+export const WORKLET_SRC = `
 class PCMRing extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super()
+    const ms = (options && options.processorOptions && options.processorOptions.startMs) || ${DEFAULT_START_MS}
     this._cap = 48000 * 8 * 2                  // 8s capacity, interleaved stereo
     this._buf = new Float32Array(this._cap)
     this._r = 0                                 // read index (interleaved)
     this._w = 0                                 // write index (interleaved)
     this._count = 0                             // interleaved samples queued
-    this._prime = Math.floor(0.25 * 48000) * 2  // start after ~250ms buffered
+    this._prime = Math.floor((ms / 1000) * 48000) * 2 // start after startMs buffered (also after an underrun)
     this._primed = false
     this._underruns = 0
     this._overflows = 0
@@ -130,7 +144,10 @@ export class PcmPlayer {
       await ctx.audioWorklet.addModule(url)
       URL.revokeObjectURL(url)
 
-      const node = new AudioWorkletNode(ctx, 'pcm-ring', { outputChannelCount: [2] })
+      const node = new AudioWorkletNode(ctx, 'pcm-ring', {
+        outputChannelCount: [2],
+        processorOptions: { startMs: START_MS[this.label] ?? DEFAULT_START_MS }
+      })
       // Master volume for local output lives here: the worklet stays a 1:1 copy, and a
       // GainNode scales the whole mix before the speakers. (The Discord path applies the
       // same master volume via the AudioResource; the monitor taps the mix before that,
@@ -145,6 +162,7 @@ export class PcmPlayer {
         if (e.data?.probe) this.probeWorklet(ctx, e.data.probe.frame)
         const s = e.data?.stats
         if (!s) return
+        if (probeOn()) (globalThis as { __QS_PROBE_STATS?: unknown }).__QS_PROBE_STATS = { label: this.label, ...s }
         const bad = s.underruns + s.overflows
         if (bad > lastBad) {
           console.warn(`[${this.label}] glitch — buffer=${s.fillMs}ms underruns=${s.underruns} overflows=${s.overflows}`)
