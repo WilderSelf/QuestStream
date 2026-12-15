@@ -5,6 +5,8 @@
 // presses key 1 ten times, 3 s apart. The app prints one `[probe] <stage> <id> <wall ms>` line per
 // stage. The same run is recorded from the default sink monitor. The script prints the median of
 // each stage, counted from the key press, and the median from the capture.
+// With --load the run first plays music and two ambience layers and presses key 1 every 300 ms for 60 s,
+// and prints the underruns and overflows of the speaker ring. Then it stops the sounds and measures as above.
 // See scripts/demo/README.md. Exit code 0 when the speaker time (last stage plus output latency) and the capture agree within 40 ms.
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
@@ -22,6 +24,14 @@ const CHAINS_FILE = resolve(MEDIA, 'Horror Chains Rattle Sound Effect.mp3')
 // The full clip is 14 s. Presses 3 s apart would overlap, and the capture could not tell where
 // one sound starts. The probe pad is the first 2 s of it. It takes the same path in the app.
 const PAD_FILE = resolve(MEDIA, 'latency-probe-pad.mp3')
+const LOAD = process.argv.includes('--load')
+const LOAD_MS = 60_000
+const LOAD_PRESS_MS = 300
+const LOAD_FILES = [
+  { name: 'load-music.mp3', kind: 'track', src: 'sine=f=220:d=150,volume=0.3[a];sine=f=330:d=150,volume=0.2[b];[a][b]amix=inputs=2' },
+  { name: 'load-amb1.mp3', kind: 'ambience', src: 'anoisesrc=d=150:c=pink:a=0.2,lowpass=f=1200' },
+  { name: 'load-amb2.mp3', kind: 'ambience', src: 'anoisesrc=d=150:c=brown:a=0.3' }
+]
 const STAGES = ['trigger', 'spawn', 'byte', 'mixed', 'sent', 'worklet', 'speaker']
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -38,6 +48,63 @@ function ensurePadFile(log) {
     ], { stdio: 'ignore', timeout: 240_000 })
   }
   execFileSync(resolve(REPO, 'bin/ffmpeg'), ['-y', '-loglevel', 'error', '-i', CHAINS_FILE, '-t', '2', PAD_FILE])
+}
+
+/** Make three long synthetic sounds (music and two ambience layers) in demo-out/media, once. */
+function ensureLoadFiles() {
+  for (const f of LOAD_FILES) {
+    const out = resolve(MEDIA, f.name)
+    if (existsSync(out)) continue
+    execFileSync(resolve(REPO, 'bin/ffmpeg'), ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', f.src, '-ac', '2', '-ar', '48000', out])
+  }
+}
+
+const ringStats = (page) => page.evaluate(() => globalThis.__QS_PROBE_STATS ?? null)
+
+/** Play the load and press key 1 every 300 ms. Prints the ring's underruns and overflows over the load. */
+async function runLoad(page, log) {
+  ensureLoadFiles()
+  for (const f of LOAD_FILES) {
+    const r = await page.evaluate((a) => window.api.library.addFilePaths([a.p], { kind: a.kind }), { p: resolve(MEDIA, f.name), kind: f.kind })
+    if (!r.ok || r.added !== 1) throw new Error(`load file import failed: ${f.name} ${JSON.stringify(r)}`)
+  }
+  await page.evaluate(async (names) => {
+    const lib = await window.api.library.get()
+    const find = (n) => { const s = lib.songs.find((x) => x.title.includes(n)); if (!s) throw new Error(`${n} is not in the library`); return s }
+    await window.api.player.play(find(names[0]))
+    await window.api.ambience.play('load1', find(names[1]), 0.5)
+    await window.api.ambience.play('load2', find(names[2]), 0.5)
+  }, LOAD_FILES.map((f) => f.name.replace('.mp3', '')))
+  log('load: music and two ambience layers playing, warming up 6 s')
+  await sleep(6000)
+  const base = await ringStats(page)
+  if (!base) throw new Error('no ring stats from the speaker worklet (is the monitor on?)')
+  const fills = []
+  let presses = 0
+  const t0 = Date.now()
+  let nextStat = t0 + 1000
+  let seen = base.underruns
+  const when = [] // seconds into the load at which the ring reported a new underrun
+  while (Date.now() - t0 < LOAD_MS) {
+    await page.keyboard.press('1')
+    presses += 1
+    if (Date.now() >= nextStat) { const s = await ringStats(page); if (s) { fills.push(s.fillMs); if (s.underruns > seen) { when.push(((Date.now() - t0) / 1000).toFixed(0)); seen = s.underruns } } nextStat += 1000 }
+    await sleep(LOAD_PRESS_MS)
+  }
+  await sleep(1500)
+  const end = await ringStats(page)
+  const under = end.underruns - base.underruns
+  const over = end.overflows - base.overflows
+  console.log(`\nLoad: ${presses} presses in ${LOAD_MS / 1000} s, music + 2 ambience layers`)
+  console.log(`load underruns ${under} overflows ${over} ring fill ms min ${Math.min(...fills)} median ${median(fills)} max ${Math.max(...fills)}`)
+  if (when.length) console.log(`underrun seen at ${when.join(', ')} s into the load`)
+  await page.evaluate(async () => {
+    await window.api.player.stop()
+    await window.api.ambience.stop('load1')
+    await window.api.ambience.stop('load2')
+  })
+  await sleep(4000)
+  if (under > 0) process.exitCode = 1
 }
 
 function monitorSource() {
@@ -92,6 +159,9 @@ async function main() {
       await window.api.soundboard.update(item.id, { hotkey: '1' })
     })
     log('setup: probe pad pinned to the global soundboard on key 1')
+    await page.evaluate(() => document.activeElement?.blur())
+
+    if (LOAD) await runLoad(page, log)
     await page.evaluate(() => document.activeElement?.blur())
 
     const gap = await clockGap(app, page)

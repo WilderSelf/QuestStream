@@ -116,7 +116,7 @@ Depends: D3, D4, R1, T1
 
 ## Milestone 2 — pad latency, then re-shoot (approved 2026-12-15)
 
-Order: P1 → P2 → P3a → P3b → P4 (only if needed) → R1 → T1 → D4 → D5.
+Order: P1 → P2 → P2b → P3a → P3b → P4 (only if needed) → R1 → T1 → D4 → D5.
 Target (owner-approved 2026-12-15): key press to local sound at 150 ms or less, measured by
 the P1 probe as the median of 10 presses. Discord delay is measured and reported, not targeted.
 Finding before P1 (code read): `src/renderer/src/pcm-player.ts` waits for about 250 ms of sound
@@ -165,6 +165,31 @@ Risk: high
 Escalate if: no value under 120 ms has zero underruns; the music path glitches at the chosen value.
 Depends: P1
 
+### P2b — fix: clock the mixer at a steady 20 ms
+Goal: the mixer makes one 20 ms frame every 20 ms, not bursts. Today the Discord
+`AudioPlayer` pulls through `createAudioResource` (inline volume and Opus stream buffers of
+about 16 KB), so `produceFrame` runs about 5 frames at once every 100 ms (P2 finding,
+2026-12-15). That makes a pad wait up to 100 ms to be mixed, and it forces the 140 ms speaker
+start buffer. Drive `produceFrame` from a steady drift-corrected 20 ms clock in the main
+process. Send each frame to the monitor at once, and feed the Discord resource from a small
+queue fed by that clock. Then lower the monitor start buffer to the smallest value with zero
+underruns, as in P2.
+Files:
+- src/main/bot/DiscordBot.ts — the steady clock, the monitor send and the Discord feed queue.
+- src/main/bot/Mixer.ts — only if `produceFrame` needs a change for the clock.
+- src/renderer/src/pcm-player.ts — the lower monitor start buffer.
+- scripts/demo/latency.mjs — log mixer pull gaps when the probe is on, and print their max.
+- tests/mix-clock.test.ts — drift correction and the queue bound, with a fake timer.
+Acceptance:
+- Mixer pulls are 20 ms apart, with max gap 30 ms or less under load — check: `npm run demo:latency -- --load` — red on: the old pull path (100 ms gaps).
+- Zero underruns in three `--load` runs at the new start buffer — check: `npm run demo:latency -- --load` — red on: 40 ms, if it underruns.
+- The capture median falls by at least 80 ms from 326 ms — check: `npm run demo:latency` — red on: no change.
+- Discord playback still works — check: `tests/mix-clock.test.ts` proves the Discord feed queue stays at 3 frames or fewer and never starves at a steady clock — red on: an unbounded queue.
+Validate: workflow.json
+Risk: high
+Escalate if: the Discord resource cannot be fed from the clock without changing its pacing; the steady clock drifts more than 1 ms per minute.
+Depends: P2
+
 ### P3a — feat: decode pads ahead of time
 Goal: the main process keeps each soundboard pad (global and scene pads) decoded as PCM in
 memory, loudness filter and effect already applied. A press then mixes that PCM at once, with
@@ -184,7 +209,7 @@ Acceptance:
 Validate: workflow.json
 Risk: high
 Escalate if: memory stays over 64 MB with the cap on; the loudness of a cached pad differs from the streamed pad by more than 1 LU.
-Depends: P2
+Depends: P2b
 
 ### P3b — feat: store link pads on disk at import
 Goal: when an item becomes a soundboard pad (import as Soundboard type, or added to the
@@ -273,7 +298,8 @@ Depends: R1
 | [OWNER] D4 | todo | Discord demo account and bot |
 | D5 | todo | feat: cut the reel |
 | P1 | done | feat: add a pad latency probe |
-| P2 | todo | fix: shrink the speaker start buffer |
+| P2 | done | fix: shrink the speaker start buffer |
+| P2b | todo | fix: clock the mixer at a steady 20 ms |
 | P3a | todo | feat: decode pads ahead of time |
 | P3b | todo | feat: store link pads on disk at import |
 | P4 | todo | docs: call out the remaining pad delay |
