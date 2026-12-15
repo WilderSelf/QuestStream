@@ -28,7 +28,8 @@
     "release": "bash scripts/release.sh",
     "demo:drive": "node scripts/demo/drive.mjs",
     "demo:record": "node scripts/demo/record.mjs",
-    "demo:remote": "node scripts/demo/remote.mjs"
+    "demo:remote": "node scripts/demo/remote.mjs",
+    "demo:latency": "node scripts/demo/latency.mjs"
   },
   "dependencies": {
     "@discordjs/voice": "^0.19.2",

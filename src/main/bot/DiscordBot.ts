@@ -15,7 +15,7 @@ import {
   type AudioPlayer,
   type AudioResource
 } from '@discordjs/voice'
-import { Mixer, FRAME_BYTES, clamp01 } from './Mixer'
+import { Mixer, FRAME_BYTES, clamp01, probeMixedIds } from './Mixer'
 import { pickNextDelay, pickFromPool } from './random'
 import type {
   GuildInfo,
@@ -27,6 +27,7 @@ import type {
   AppNotice
 } from '../../shared/types'
 import { DEFAULT_VOLUME } from '../../shared/constants'
+import { probeMark } from '../../shared/latency'
 import { clampCrossfadeMs, DEFAULT_CROSSFADE_MS } from '../../shared/num'
 
 export declare interface DiscordBot {
@@ -492,6 +493,7 @@ export class DiscordBot extends EventEmitter {
       return
     }
     const id = `sfx:${++this.sfxCounter}`
+    probeMark('trigger', id)
     if (duckUnderMusic) this.addDuck(id)
     this.mixer.addInput(id, song, {
       gain: clamp01(gain),
@@ -659,6 +661,7 @@ export class DiscordBot extends EventEmitter {
       this.monitorBatch.push(frame)
       if (this.monitorBatch.length >= 2) {
         // ~40ms of PCM per IPC message → smooth delivery without being too chatty
+        if (probeMixedIds.length) for (const id of probeMixedIds.splice(0)) probeMark('sent', id)
         this.emit('monitorPcm', Buffer.concat(this.monitorBatch))
         this.monitorBatch = []
       }

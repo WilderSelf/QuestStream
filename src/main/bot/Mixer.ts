@@ -5,6 +5,7 @@ import { ytDlp, cookieArgs, FFMPEG, YT_CLIENT_ARGS, SPAWN_ENV } from './binaries
 import { trackYtDlpChild } from './updater'
 import { buildAfChain } from './effects'
 import { clamp01 } from '../../shared/num'
+import { probeMark, probeOn } from '../../shared/latency'
 import type { Song } from '../../shared/types'
 
 // Re-export so existing importers (DiscordBot) keep `import { clamp01 } from './Mixer'`.
@@ -98,6 +99,11 @@ interface ResolveAttempt {
   client: string | null
 }
 
+const PROBE = probeOn() // read once: the per-frame check must cost nothing when the probe is off
+
+/** Latency probe: ids whose first pad frame was mixed. DiscordBot drains it when it sends the frame. */
+export const probeMixedIds: string[] = []
+
 /**
  * One mixer input: yt-dlp downloads the audio, ffmpeg loudness-normalizes it to
  * raw PCM (real-time `loudnorm`, no perceptible delay), and we buffer the PCM so
@@ -122,6 +128,8 @@ export class MixerInput {
   private emptyLoops = 0 // consecutive loop respawns that produced nothing
   private gen = 0 // increments each (re)spawn; stale child handlers bail on mismatch
   private lastSeek = 0
+  private probeMixed = false // latency probe: first mixed frame of this input already marked
+  private probeByte = false
   private attempts: ResolveAttempt[] = [] // YouTube fetch fallbacks, tried in order
   private attemptIdx = 0
   removeWhenSilent = false
@@ -201,6 +209,7 @@ export class MixerInput {
     const ffmpeg = spawn(FFMPEG, ffArgs, { windowsHide: true, env: SPAWN_ENV })
     this.ytdlp = ytdlp
     this.ffmpeg = ffmpeg
+    if (gen === 1) probeMark('spawn', this.id)
 
     // Capture yt-dlp's stderr so a fetch failure (bad/locked cookies, bot-wall, removed
     // video) surfaces its real cause instead of the generic "no audio produced" message.
@@ -231,6 +240,10 @@ export class MixerInput {
     ffmpeg.stdout.on('data', (chunk: Buffer) => {
       if (gen !== this.gen) return // a newer attempt is running; ignore this stale child
       if (this.cycleBytes === 0) this.clearWatchdog() // first byte of this (re)spawn → it's alive
+      if (!this.probeByte) {
+        this.probeByte = true
+        probeMark('byte', this.id)
+      }
       this.gotData = true
       this.cycleBytes += chunk.length
       this.chunks.push(chunk)
@@ -401,6 +414,11 @@ export class MixerInput {
       // pad the rest of the frame with silence (zeros already in `out` accumulation)
     }
 
+    if (!this.probeMixed && data.length > 0 && PROBE) {
+      this.probeMixed = true
+      probeMark('mixed', this.id)
+      probeMixedIds.push(this.id)
+    }
     const g = this.advanceGain()
     const samples = data.length >> 1
     for (let i = 0; i < samples; i++) {
