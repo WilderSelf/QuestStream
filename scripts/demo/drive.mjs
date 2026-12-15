@@ -5,7 +5,8 @@
 // plays the shot script with fixed waits. Exports pieces so the recorder (D2) can run setup
 // off camera and the shots on camera. See scripts/demo/README.md.
 import { _electron as electron } from 'playwright-core'
-import { rmSync, mkdirSync } from 'node:fs'
+import { rmSync, mkdirSync, existsSync, writeFileSync, readFileSync } from 'node:fs'
+import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { resolve, relative, isAbsolute, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -14,6 +15,11 @@ export const DEMO_OUT = resolve(REPO, 'demo-out')
 export const PROFILE = resolve(DEMO_OUT, 'profile')
 // Belt and braces: even if --user-data-dir were ignored, config lookups land in demo-out.
 const XDG_HOME = resolve(DEMO_OUT, 'xdg-config')
+export const MEDIA = resolve(DEMO_OUT, 'media') // the two one-shot clips, downloaded once
+export const EXPORT_DIR = resolve(DEMO_OUT, 'export') // where the .questpack export lands
+const RAW = resolve(DEMO_OUT, 'raw')
+export const SHOTS_FILE = resolve(RAW, 'shots.json') // wall-clock marks of each shot, for cut.mjs
+export const PAD_LIMIT_MS = 300 // a file pad must sound within this long of its key press
 
 // Every fixed wait of the shot script, in milliseconds. Tune the timing here.
 export const WAITS = {
@@ -25,18 +31,27 @@ export const WAITS = {
   afterFaders: 3000, // shot 3: hold on the finished mix
   afterHotkey: 3500, // shot 4: let each sound ring out
   sceneChange: 14000, // shot 5: tavern fades into the dungeon
+  exportHold: 2500, // shot 6: the export button after the click
   endHold: 4000 // end of the take
 }
 
 // The five CC BY clips (docs/guide/README.md, screenshot credits). `match` finds the
-// imported title in the library; `kind` is the type chosen on import.
+// imported title in the library; `kind` is the type chosen on import. `file` marks a clip that
+// setup downloads once and imports as an audio file (a link pad streams and starts about 3 s
+// late). `tags` fill the tag sidebar, so the library shows no "to tag" warning.
 export const CLIPS = [
-  { key: 'ale', kind: 'Music', url: 'https://www.youtube.com/watch?v=y6v8TbhMWDE', match: /Ale and Anecdotes/i },
-  { key: 'tavern', kind: 'Music', url: 'https://www.youtube.com/watch?v=s8AImDNsUMw', match: /Dwarven Tavern/i },
-  { key: 'dungeon', kind: 'Ambience', url: 'https://www.youtube.com/watch?v=sSqwwrxfEEs', match: /Dungeon Ambience/i },
-  { key: 'chains', kind: 'Soundboard', url: 'https://www.youtube.com/watch?v=JpA620wcPxA', match: /Chains/i },
-  { key: 'scream', kind: 'Soundboard', url: 'https://www.youtube.com/watch?v=aKIG0ENvHU4', match: /Wilhelm/i }
+  { key: 'ale', kind: 'Music', url: 'https://www.youtube.com/watch?v=y6v8TbhMWDE', match: /Ale and Anecdotes/i,
+    tags: ['genre:fantasy', 'location:tavern', 'mood:lively'] },
+  { key: 'tavern', kind: 'Music', url: 'https://www.youtube.com/watch?v=s8AImDNsUMw', match: /Dwarven Tavern/i,
+    tags: ['genre:fantasy', 'location:tavern', 'mood:lively'] },
+  { key: 'dungeon', kind: 'Ambience', url: 'https://www.youtube.com/watch?v=sSqwwrxfEEs', match: /Dungeon Ambience/i,
+    tags: ['genre:fantasy', 'location:dungeon', 'mood:tense'] },
+  { key: 'chains', kind: 'Soundboard', url: 'https://www.youtube.com/watch?v=JpA620wcPxA', match: /Chains/i,
+    file: 'Horror Chains Rattle Sound Effect', tags: ['genre:horror', 'location:dungeon'] },
+  { key: 'scream', kind: 'Soundboard', url: 'https://www.youtube.com/watch?v=aKIG0ENvHU4', match: /Wilhelm/i,
+    file: 'Wilhelm scream Sound FX', tags: ['genre:fantasy', 'mood:comic'] }
 ]
+const KIND_OF = { Music: 'track', Ambience: 'ambience', Soundboard: 'sfx' }
 const byKey = (k) => CLIPS.find((c) => c.key === k)
 
 export const IMPORT_TIMEOUT_MS = 240_000
@@ -81,6 +96,17 @@ export async function launchDemoApp(launchOptions = {}) {
     await app.close().catch(() => {})
     throw new Error(`userData is ${userData}, expected ${PROFILE}. Aborting.`)
   }
+  // A native save dialog is not in the page, and the demo never captures the desktop. So the
+  // export shot answers the dialog with a fixed path in demo-out/export. The app still builds
+  // the pack and writes the file itself.
+  mkdirSync(EXPORT_DIR, { recursive: true })
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showSaveDialog = async (...args) => {
+      const opts = args.find((a) => a && typeof a === 'object' && !('webContents' in a)) ?? {}
+      const name = String(opts.defaultPath ?? 'scene.questpack').split('/').pop()
+      return { canceled: false, filePath: `${dir}/${name}` }
+    }
+  }, EXPORT_DIR)
   return { app, page }
 }
 
@@ -110,11 +136,31 @@ async function pasteLink(page, url) {
   return box
 }
 
-/** Import the five clips with their types. Fails on any import error. */
+/** Download the one-shot clips once into demo-out/media with the app's own yt-dlp and ffmpeg. */
+export function ensureMedia(log) {
+  mkdirSync(MEDIA, { recursive: true })
+  for (const clip of CLIPS.filter((c) => c.file)) {
+    const out = resolve(MEDIA, `${clip.file}.mp3`)
+    if (existsSync(out)) continue
+    log(`setup: downloading ${clip.key} to demo-out/media (once)`)
+    execFileSync(resolve(REPO, 'bin/yt-dlp'), [
+      '--ffmpeg-location', resolve(REPO, 'bin'), '--no-playlist', '-x', '--audio-format', 'mp3',
+      '-o', resolve(MEDIA, `${clip.file}.%(ext)s`), clip.url
+    ], { stdio: 'ignore', timeout: IMPORT_TIMEOUT_MS })
+    if (!existsSync(out)) throw new Error(`download of ${clip.key} left no file at ${out}`)
+  }
+}
+
+/**
+ * Import the five clips with their types. The music and ambience clips go in by link, through
+ * the Import page. The two one-shots go in as audio files from demo-out/media, so a pad sounds
+ * at once. Then every clip gets its tags. Fails on any import error.
+ */
 export async function importClips({ page, log }) {
+  ensureMedia(log)
   await openImport(page)
   let added = 0
-  for (const clip of CLIPS) {
+  for (const clip of CLIPS.filter((c) => !c.file)) {
     await page.locator('.kind-tabs .seg', { hasText: clip.kind }).click()
     await pasteLink(page, clip.url)
     await page.getByRole('button', { name: 'Import', exact: true }).click()
@@ -131,6 +177,26 @@ export async function importClips({ page, log }) {
     log(`setup: imported ${clip.key}`)
   }
   await backToLibrary(page)
+  for (const clip of CLIPS.filter((c) => c.file)) {
+    const res = await page.evaluate(
+      ([path, kind]) => window.api.library.addFilePaths([path], { kind }),
+      [resolve(MEDIA, `${clip.file}.mp3`), KIND_OF[clip.kind]]
+    )
+    if (!res.ok || res.added !== 1) throw new Error(`file import of ${clip.key} failed: ${JSON.stringify(res)}`)
+    log(`setup: imported ${clip.key} as an audio file`)
+  }
+  // Tag every clip, so the sidebar shows no "to tag" warning.
+  await page.evaluate(async (clips) => {
+    const lib = await window.api.library.get()
+    for (const c of clips) {
+      const song = lib.songs.find((x) => new RegExp(c.source, c.flags).test(x.title))
+      if (!song) throw new Error(`no library song for ${c.key}`)
+      await window.api.library.retag(song.id, { tags: c.tags })
+    }
+  }, CLIPS.map((c) => ({ key: c.key, source: c.match.source, flags: c.match.flags, tags: c.tags })))
+  const untagged = await page.evaluate(async () => (await window.api.library.get()).songs.filter((x) => !x.tags?.length).length)
+  if (untagged) throw new Error(`${untagged} clips are still untagged`)
+  log('setup: every clip is tagged')
 }
 
 /** Switch the builder palette to one type, then add one item with its Add button. */
@@ -153,20 +219,91 @@ async function buildScene(page, log, { name, music, ambience }) {
   await page.getByLabel('Scene name').fill(name)
   for (const k of music) await addToDraft(page, 'Music', k)
   for (const k of ambience) await addToDraft(page, 'Ambience', k)
-  // Both scenes carry the two one-shots so the hotkeys work in either scene.
-  await addToDraft(page, 'Soundboard', 'chains')
+  // Both scenes carry the scream pad, so key 2 works in either scene. The chains sound is a
+  // global soundboard pad on key 1 (see pinChains), so it shows once.
   await addToDraft(page, 'Soundboard', 'scream')
-  await bindPadKey(page, 'chains', '1')
   await bindPadKey(page, 'scream', '2')
   await page.getByRole('button', { name: 'Save scene' }).click()
   await page.locator('.bookmark-name', { hasText: name }).waitFor()
   log(`setup: built scene ${name}`)
 }
 
-/** Build the Tavern scene (F1) and the Dungeon scene (F2). */
+/**
+ * Pin the chains sound to the global soundboard on key 1. The remote lists that board, so the
+ * phone shows it too. A scene pad would show a second chains pad next to it.
+ */
+async function pinChains({ page, log }) {
+  const m = CLIPS.find((c) => c.key === 'chains').match
+  await page.evaluate(async ([src, flags]) => {
+    const lib = await window.api.library.get()
+    const song = lib.songs.find((x) => new RegExp(src, flags).test(x.title))
+    if (!song) throw new Error('chains clip is not in the library')
+    const item = await window.api.soundboard.add(song.id)
+    await window.api.soundboard.update(item.id, { hotkey: '1' })
+  }, [m.source, m.flags])
+  log('setup: chains sound pinned to the global soundboard on key 1')
+}
+
+/** The default sink monitor, so the capture hears the app and nothing else on the desktop. */
+function monitorSource() {
+  const sink = execFileSync('pactl', ['get-default-sink'], { encoding: 'utf8' }).trim()
+  if (!sink) throw new Error('pactl reports no default sink')
+  return `${sink}.monitor`
+}
+
+/**
+ * Measure the delay from a key press to the sound of a file pad, with the output monitor. Nothing
+ * else plays. Presses key 1 (the chains pad), then finds the first sound with silencedetect.
+ * Pulse stamps are wall-clock, so the audio file start is comparable with Date.now().
+ * Throws if the delay is over PAD_LIMIT_MS. Returns the delay in milliseconds.
+ */
+export async function measurePadDelay({ page, log }) {
+  mkdirSync(RAW, { recursive: true })
+  const file = resolve(RAW, 'pad-audio.mkv')
+  const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-i', monitorSource(),
+    '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', file], { stdio: ['pipe', 'ignore', 'pipe'] })
+  let err = ''
+  ff.stderr.on('data', (d) => { err += d })
+  for (let i = 0; i < 100 && !/size=|time=/.test(err); i += 1) await sleep(50)
+  if (!/size=|time=/.test(err)) throw new Error(`pad measurement: audio capture did not start:\n${err}`)
+  await sleep(1500) // silence before the press
+  const pressMs = Date.now()
+  await page.keyboard.press('1')
+  // Let the whole clip ring out, so no sound leaks into the take that follows.
+  const clip = resolve(MEDIA, `${CLIPS.find((c) => c.key === 'chains').file}.mp3`)
+  const clipS = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', clip], { encoding: 'utf8' }))
+  await sleep(Math.ceil(clipS * 1000) + 1500)
+  await new Promise((res) => { ff.on('close', res); ff.stdin.write('q') })
+  const start = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-of', 'json', '-show_entries', 'stream=start_time', file],
+    { encoding: 'utf8' })).streams[0].start_time
+  const r = spawnSyncText(['-i', file, '-af', 'silencedetect=noise=-60dB:d=0.02', '-f', 'null', '-'])
+  const ends = [...r.matchAll(/silence_end: ([\d.]+)/g)].map((m) => Number(m[1]))
+  if (!ends.length) throw new Error('pad measurement: the key press made no sound')
+  // silence_end is on the stream clock. That clock starts at `start` (epoch seconds) or at 0.
+  const soundMs = ends[0] > 1e6 ? ends[0] * 1000 : Number(start) * 1000 + ends[0] * 1000
+  const delay = Math.round(soundMs - pressMs)
+  log(`PAD_DELAY ${delay} ms (file pad, key 1 to first sound, limit ${PAD_LIMIT_MS} ms)`)
+  if (delay > PAD_LIMIT_MS) {
+    // Never hide a slow pad. DEMO_ALLOW_SLOW_PADS=1 lets a take go on so the owner can see it.
+    const msg = `file pad sounds ${delay} ms after the key press, over ${PAD_LIMIT_MS} ms`
+    if (!process.env.DEMO_ALLOW_SLOW_PADS) throw new Error(msg)
+    log(`WARNING ${msg} (continuing: DEMO_ALLOW_SLOW_PADS is set)`)
+  }
+  return delay
+}
+
+function spawnSyncText(args) {
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-nostats', ...args], { encoding: 'utf8', maxBuffer: 1 << 28 })
+  if (r.status !== 0) throw new Error(`ffmpeg failed:\n${r.stderr}`)
+  return r.stderr
+}
+
+/** Build the Tavern scene (F1) and the Dungeon scene (F2), pin chains, measure the file pad. */
 export async function buildScenes({ page, log }) {
   await buildScene(page, log, { name: 'Tavern', music: ['ale', 'tavern'], ambience: [] })
   await buildScene(page, log, { name: 'Dungeon', music: [], ambience: ['dungeon'] })
+  await pinChains({ page, log })
+  await measurePadDelay({ page, log })
 }
 
 // ---------------------------------------------------------------- shots (on camera)
@@ -231,27 +368,36 @@ export async function probeBeep({ page, log }) {
 
 /** The shot script. Needs the library and both scenes from setup. */
 export async function playShots({ page, log }) {
+  // Wall-clock start of each shot (epoch ms, the clock of the recorder's frames). cut.mjs reads
+  // them to find each shot in the take.
+  const marks = {}
+  const mark = (name) => { marks[name] = Date.now() }
+  mark('shot1')
   await step(log, 'shot 1: hook — press F1, tavern music plays', 0)
   await page.keyboard.press('F1')
   // The sound starts several seconds after the key press, because the track buffers first.
   await waitForMusic(page)
   await step(log, 'shot 1: hold', WAITS.hookHold)
 
-  // Shot 2 re-pastes the Wilhelm scream link. The library already has it, so the row ends on
+  mark('shot2')
+  // Shot 2 re-pastes the Ale and Anecdotes link. The library already has it, so the row ends on
   // "Already in your library" and nothing new is downloaded. See README for why.
   await step(log, 'shot 2: open the import page', WAITS.settle)
   await openImport(page)
-  await page.locator('.kind-tabs .seg', { hasText: 'Soundboard' }).click()
-  const box = await pasteLink(page, byKey('scream').url)
+  await page.locator('.kind-tabs .seg', { hasText: 'Music' }).click()
+  const box = await pasteLink(page, byKey('ale').url)
   await step(log, 'shot 2: link pasted', WAITS.pasteTyped)
   await page.getByRole('button', { name: 'Import', exact: true }).click()
   await box.waitFor()
   await step(log, 'shot 2: import row', WAITS.pasteResult)
   await backToLibrary(page)
 
+  mark('shot3')
   await step(log, 'shot 3: add an ambience layer and move the faders', WAITS.settle)
   await page.getByRole('button', { name: /Browse ambience/ }).click()
   await page.locator('.row.song', { hasText: byKey('dungeon').match }).dblclick()
+  // A double click selects a word. Clear it, so no tag chip shows as highlighted.
+  await page.evaluate(() => window.getSelection()?.removeAllRanges())
   const layer = page.getByLabel(/^Volume for .*Dungeon Ambience/i)
   await layer.waitFor()
   await slide(layer, 0.3)
@@ -261,7 +407,8 @@ export async function playShots({ page, log }) {
   await page.evaluate(() => document.activeElement?.blur())
   await step(log, 'shot 3: hold', WAITS.afterFaders)
 
-  // One-shots stream from the source on each press, so the sound starts about 3 s later.
+  mark('shot4')
+  // Both pads are audio files, so each sound starts within PAD_LIMIT_MS of its key press.
   await step(log, 'shot 4: soundboard hotkey 1 (rattling chains)', 0)
   log(`PROBE_CLICK ${Date.now()}`)
   await page.keyboard.press('1')
@@ -270,12 +417,30 @@ export async function playShots({ page, log }) {
   await page.keyboard.press('2')
   await sleep(WAITS.afterHotkey)
 
+  mark('shot5')
   await step(log, 'shot 5: press F2, tavern fades into the dungeon', 0)
   await page.keyboard.press('F2')
   await page.locator('.bookmark.on-air', { hasText: 'Dungeon' }).waitFor()
   await sleep(WAITS.sceneChange)
 
+  // Shot 6: export the Tavern scene as a .questpack. The save dialog is answered by the stub
+  // in launchDemoApp, so the file lands in demo-out/export.
+  mark('shot6')
+  await step(log, 'shot 6: export the Tavern scene as a .questpack', 0)
+  const tavern = page.locator('.bookmark', { hasText: 'Tavern' })
+  await tavern.hover()
+  await sleep(WAITS.settle)
+  await page.getByRole('button', { name: 'Export scene Tavern', exact: true }).click()
+  const packFile = resolve(EXPORT_DIR, 'Tavern.questpack')
+  for (let i = 0; i < 50 && !existsSync(packFile); i += 1) await sleep(100)
+  if (!existsSync(packFile)) throw new Error(`the export wrote no file at ${packFile}`)
+  const pack = JSON.parse(readFileSync(packFile, 'utf8'))
+  log(`shot 6: saved ${packFile} (${JSON.stringify(pack).length} bytes)`)
+  await sleep(WAITS.exportHold)
+  mark('end')
   await step(log, 'end: hold', WAITS.endHold)
+  mkdirSync(RAW, { recursive: true })
+  writeFileSync(SHOTS_FILE, JSON.stringify(marks, null, 1))
 }
 
 /** Setup plus shots in one call. `app` is only used by callers that want to close it. */

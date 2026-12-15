@@ -5,10 +5,14 @@
 ## What it does
 1. Starts the built app with Playwright (`playwright-core`, no browser download).
 2. Uses a throwaway profile at `demo-out/profile`. A run deletes it first.
-3. Imports the five CC BY clips from `docs/guide/README.md` by link and sets their types:
-   two Music, one Ambience, two Soundboard.
-4. Builds a "Tavern" scene (F1) and a "Dungeon" scene (F2). Both scenes carry the chains
-   pad on key `1` and the Wilhelm scream pad on key `2`.
+3. Imports the five CC BY clips from `docs/guide/README.md` and sets their types: two Music,
+   one Ambience, two Soundboard. Music and ambience go in by link. The two sound effects go
+   in as audio files: setup downloads them once into `demo-out/media/` with the app's own
+   yt-dlp. A link pad streams and starts about 3 s late, a file pad does not. Then it tags
+   every clip, so the sidebar shows no "to tag" warning.
+4. Builds a "Tavern" scene (F1) and a "Dungeon" scene (F2). Both scenes carry the Wilhelm
+   scream pad on key `2`. The chains sound is one global soundboard pad on key `1`, so it
+   shows once. Setup then measures the file pad delay (see "File pad delay").
 5. Plays the shot script and logs one line per step. Exit code 0 means success.
 
 ## Needs
@@ -26,13 +30,13 @@
 All fixed waits are in the `WAITS` table at the top of `drive.mjs`.
 
 ## On-camera "paste a link" step
-Shot 2 pastes the Wilhelm scream link again. The library already has it, so the row ends on
+Shot 2 pastes the Ale and Anecdotes link again. The library already has it, so the row ends on
 "Already in your library". The shot is repeatable and needs no download. The real imports
 happen in setup, off camera.
 
 ## Reuse
 `drive.mjs` exports `launchDemoApp(options)`, `acceptDisclaimer`, `importClips`, `buildScenes`,
-`probeBeep`, `playShots` and `runDemo({ app, page, log })`. `record.mjs` runs the setup
+`measurePadDelay`, `probeBeep`, `playShots` and `runDemo({ app, page, log })`. `record.mjs` runs the setup
 functions off camera and `playShots` on camera.
 
 ## Record with sound
@@ -123,6 +127,56 @@ Run `npm run build && npm run demo:latency` with the sound of other apps off.
   - After the starts it counts the yt-dlp and ffmpeg children of the app: with the head of the queued item ready, the count must equal the count with the current track alone. Then it clears the queue, sends an Up Next order of 4 tracks, waits for the 4 heads, and prints the main process RSS and the child count (0, since nothing plays) before and after.
   - `QS_HEAD_CACHE=0` turns the heads off, so every start is cold.
 
+## File pad delay
+`buildScenes` ends with `measurePadDelay`. Nothing else plays. It records the output monitor,
+presses key `1`, and finds the first sound with `silencedetect` (-60 dB). It prints
+`PAD_DELAY <ms>` and stops the run when the delay is over 300 ms. `DEMO_ALLOW_SLOW_PADS=1`
+lets the take go on with a warning. The result is the key press to the first sound. It
+includes the capture latency (the sync probe reads the capture 3 to 40 ms late) and the 44 ms
+lead of the chains mp3. Measured on 2026-12-15: 356, 384, 407, 416, 397, 410, 398, 376 and
+368 ms. That is over the 300 ms limit. The pad is a file, so the rest is the app's own
+start-up of a one-shot.
+
+## Cut the reel
+`npm run demo:cut` needs no GUI and no network. It needs `ffmpeg`, `ffprobe` and `fc-match`
+on the PATH, the Inter and Hack fonts (it asks `fc-match`), and the raw clips from
+`demo:record` and `demo:remote`. It writes `demo-out/final/`:
+
+- `reel.mp4`: 1920x1080, 30 fps, with sound, about 60 s.
+- `reel-silent.mp4`: the same picture without sound.
+- `scene-change.gif`: the F2 shot, 800 px wide.
+- `ATTRIBUTION.txt`: the five CC BY credits (read from `docs/guide/README.md`) and the
+  "not affiliated with YouTube or Discord" line.
+
+`captions.json` lists the shots in order, with the caption, the start and the length of each.
+`mark` names a shot start. `record.mjs` runs `playShots`, which writes the marks to
+`demo-out/raw/shots.json`. The phone marks come from `demo-out/raw/phone-take.json`.
+A slice keeps the picture and the sound of the same take time. Nothing is retimed or moved.
+Shots 1 to 5 start at their marks, so the probe flash and beep (first 2.5 s) are never in the
+reel. Cuts remove dead time between shots only, so no caption claims an instant response.
+
+Layout: the app picture is scaled to 1760x990. A dark band with the caption sits under it, in
+the bottom third, so it never covers the interface. The extras are the phone beside the
+desktop, the Discord shot and the export shot.
+
+- Discord: if `demo-out/raw/discord.mp4` exists, the cut uses it, scaled and padded to fit,
+  with its own sound if it has any. If not, it shows a still card.
+- Export: the driver clicks the export button of the Tavern scene. The native save dialog is
+  not in the page and the demo never captures the desktop, so the driver answers the dialog
+  with `demo-out/export/Tavern.questpack`. The cut shows that real file (links only, local
+  file paths left out).
+- End card: the name, "Free and open source" and `github.com/<owner>/<repo>/releases/latest`.
+  The owner and repo come from the download links in `README.md`.
+
+### Upload checklist
+1. Watch `reel.mp4` once with sound. Check every caption and the end card.
+2. Post `ATTRIBUTION.txt` with the reel, for example in the description.
+3. Keep the "not affiliated with YouTube or Discord" line with it.
+4. Use `reel-silent.mp4` where autoplay is silent. Use `scene-change.gif` for chat threads.
+5. When the Discord clip exists, record it, run `npm run demo:cut` again and check the shot.
+
 ## Output
 Everything goes under `demo-out/`, which git ignores. Raw takes are in `demo-out/raw/`
-(`desktop.mp4`, `phone.mp4`, `phone-desktop.mp4`, `take.json`, and the work files `audio.mkv`, `frames/`).
+(`desktop.mp4`, `phone.mp4`, `phone-desktop.mp4`, `take.json`, `shots.json`, and the work files `audio.mkv`, `frames/`).
+The cut writes `demo-out/final/` and uses `demo-out/cut/` for work files. The one-shot clips are
+in `demo-out/media/` and the export is in `demo-out/export/`.
