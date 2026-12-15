@@ -2,58 +2,56 @@
 
 [← First launch](first-launch.md) · Next: [Build a live mix →](live-mix.md)
 
-QuestStream does not include music. You bring your own audio: links from YouTube, SoundCloud,
-Bandcamp and other sites, or audio files on your computer.
+QuestStream does not come with music. You add your own: links from YouTube, SoundCloud,
+Bandcamp and many other sites, or audio files from your computer.
 
-> Use only audio that you own or have a license to use. Read the terms of each site that you
-> import from.
+> Only use audio that you own or are allowed to use. Each site has its own rules.
 
 ## Open the import page
 
-Select **Add audio** in the top bar, or **Import** above the library.
+Click **Add audio** in the top bar, or **Import** above the library.
 
 <img src="../images/import-page.png" alt="The import page with a link box, a file drop area, type buttons and tag buttons" width="626">
 
-## Step 1: Select the type
+## Step 1: Pick the type
 
-Each item has one of three types. The type controls what happens when you double-click it.
+Every item in your library is one of three types. The type decides what happens when you
+double-click it.
 
-| Type | Use it for | Double-click does this |
+| Type | Use it for | Double-click it to |
 |---|---|---|
-| **Music** | Songs and soundtracks | Adds it to the music queue. |
-| **Ambience** | Background sound: rain, crowds, dungeon drips | Adds a looping layer under the music. |
-| **Soundboard** | Short effects: a scream, a door, a sword hit | Adds a button to the soundboard. |
+| **Music** | Songs and soundtracks | Add it to the music queue. |
+| **Ambience** | Background sound, such as rain, a crowd or dripping water | Start it as a background layer under the music. |
+| **Soundboard** | Short sound effects, such as a scream, a door or a sword hit | Add it as a button on the soundboard. |
 
-Select the type **before** you import. You can change it later.
+Pick the type **before** you import. You can change it later.
 
-## Step 2: Select tags (optional)
+## Step 2: Pick tags (optional)
 
-Select the tags that apply, for example **Fantasy**, **Tavern** and **Peaceful**.
-QuestStream adds these tags to everything that you import while they are selected.
-To add your own tag, type it in **Custom** and press `Enter`.
-
-Tags let you filter and group the library later.
+Tags are labels that help you sort and find things later, for example **Fantasy**, **Tavern**
+and **Peaceful**. Click the tags that fit. Everything you import gets these tags while they
+stay selected. To make your own tag, type it in **Custom** and press `Enter`.
 
 ## Step 3: Import
 
-**From a link:** Paste the link in **Paste a link**, then select **Import**.
-A playlist link imports every track in the playlist.
+**From a link:** paste the link into **Paste a link** and click **Import**.
+A playlist link brings in every track on the playlist.
 
-**From files:** Drag MP3, FLAC, OGG or WAV files onto **Drop audio files here**,
-or select **browse…**. QuestStream copies the files into its own folder.
+**From files:** drag MP3, FLAC, OGG or WAV files onto **Drop audio files here**, or click
+**browse…** to pick them. QuestStream keeps its own copy of each file.
 
-Each import shows in **Importing now**. You can continue to work while it runs.
-The music does not stop.
+Each item shows under **Importing now** while it loads. You can keep working, and any music that
+is playing does not stop.
 
 <img src="../images/import-arriving.png" alt="Importing now shows a link that is being looked up" width="626">
 
-When an item is ready, it shows **Added to your library**.
-If you import an item that you already have, QuestStream shows **Already in your library**.
+When an item is ready, it says **Added to your library**.
+If you already have it, it says **Already in your library**.
 
-## Tag items that have no tags
+## Tag items as you listen
 
-If items arrive without tags, select **Tag with preview →**. Tag triage plays each item to you
-only, so you can tag it while you listen.
+If some items arrive with no tags, click **Tag with preview →**. QuestStream plays each item to
+you alone, so you can tag it while you listen.
 
 | Key | Action |
 |---|---|
@@ -61,26 +59,27 @@ only, so you can tag it while you listen.
 | `Enter` | Save the tags and go to the next item |
 | `S` | Skip this item |
 
-## Change the name, type or tags
+## Rename an item or change its type
 
-Links often have long titles. To change an item, select the pencil icon on its row in the library.
+Titles from links are often long. To change an item, click the pencil icon on its row.
 
 <img src="../images/edit-item.png" alt="The Edit item dialog with Title, Artist, Album, Effect, Type and Tags" width="480">
 
 In **Edit item** you can change:
 
-- **Title**, **Artist** and **Album**
-- **Effect (DSP)**: **Cavern**, **Telephone**, **Old Radio** or **Underwater**
-- **Type**: Music, Ambience or Soundboard
-- **Tags**
+- **Title**, **Artist** and **Album**.
+- **Effect**: a sound filter. **Cavern** adds an echo, **Telephone** and **Old Radio** make it
+  sound thin and far away, and **Underwater** muffles it.
+- **Type**: Music, Ambience or Soundboard.
+- **Tags**.
 
-Select **Save**.
+Click **Save**.
 
-## Find items in the library
+## Find things in your library
 
 ![The Music tab of the library, grouped by genre](../images/library-music.png)
 
-- Select **Music**, **Ambience** or **Soundboard** to see one type.
+- Click **Music**, **Ambience** or **Soundboard** to see one type.
 - Type in **Filter library…** to search by name.
-- Use **Group by** to group the list by genre, activity, mood or location.
-- Use **Filters** to show only items with specific tags.
+- Use **Group by** to sort the list into groups by genre, activity, mood or location.
+- Use **Filters** to show only items with certain tags.
