@@ -3,7 +3,7 @@
 [← First launch](first-launch.md) · Next: [Build a live mix →](live-mix.md)
 
 QuestStream does not come with music. You add your own: links from YouTube, SoundCloud,
-Bandcamp and many other sites, or audio files from your computer.
+Bandcamp and [many other sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md), or audio files from your computer.
 
 > Only use audio that you own or are allowed to use. Each site has its own rules.
 
