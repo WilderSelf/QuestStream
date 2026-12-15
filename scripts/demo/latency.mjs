@@ -7,6 +7,7 @@
 // each stage, counted from the key press, and the median from the capture.
 // With --load the run first plays music and two ambience layers and presses key 1 every 300 ms for 60 s,
 // and prints the underruns and overflows of the speaker ring, the settled ring fill (exit 1 if it is over the start buffer by more than 20 ms) and the mixer pull gaps (exit 1 above 30 ms). Then it stops the sounds and measures as above.
+// With --link the pad is the chains clip imported by link as a Soundboard item (unit P3b). The script waits for the app to store the audio, then presses as above, 15 s apart because the whole 14 s clip plays.
 // See scripts/demo/README.md. Exit code 0 when the speaker time (last stage plus output latency) and the capture agree within 40 ms.
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
@@ -17,7 +18,8 @@ const REPO = resolve(DEMO_OUT, '..')
 const MEDIA = resolve(DEMO_OUT, 'media')
 const RAW = resolve(DEMO_OUT, 'raw')
 const PRESSES = 10
-const GAP_MS = 3000
+const LINK = process.argv.includes('--link')
+const GAP_MS = LINK ? 15_000 : 3000 // a link pad is the whole 14 s clip, so presses wait for it to end
 const AGREE_MS = 40
 const GAP_LIMIT_MS = 30 // the steady clock keeps every mixer pull within 30 ms of the last (unit P2b)
 const CHAINS_URL = 'https://www.youtube.com/watch?v=JpA620wcPxA'
@@ -144,7 +146,7 @@ async function clockGap(app, page) {
 
 async function main() {
   const log = makeLog()
-  ensurePadFile(log)
+  if (!LINK) ensurePadFile(log)
   mkdirSync(RAW, { recursive: true })
   const lines = [] // { stage, id, ms }
   const outputs = [] // renderer: output and base latency in ms
@@ -166,13 +168,27 @@ async function main() {
     page.on('console', (m) => onText(m.text()))
     await page.evaluate(() => { globalThis.__QS_LATENCY_PROBE = true })
     await acceptDisclaimer(page, log)
-    const res = await page.evaluate((p) => window.api.library.addFilePaths([p], { kind: 'sfx' }), PAD_FILE)
-    if (!res.ok || res.added !== 1) throw new Error(`file import failed: ${JSON.stringify(res)}`)
+    if (LINK) {
+      const res = await page.evaluate((u) => window.api.library.addUrl(u, { kind: 'sfx' }), CHAINS_URL)
+      if (!res.ok) throw new Error(`link import failed: ${JSON.stringify(res)}`)
+      const t0 = Date.now()
+      let song
+      while (Date.now() - t0 < 90_000) {
+        song = await page.evaluate(async () => (await window.api.library.get()).songs.find((x) => /chains/i.test(x.title)))
+        if (song?.localCopy) break
+        await sleep(500)
+      }
+      if (!song?.localCopy) throw new Error('the app did not store the link audio within 90 s')
+      log(`setup: link stored after ${((Date.now() - t0) / 1000).toFixed(1)} s as ${song.localCopy}, link kept: ${song.url} (${song.sourceType})`)
+    } else {
+      const res = await page.evaluate((p) => window.api.library.addFilePaths([p], { kind: 'sfx' }), PAD_FILE)
+      if (!res.ok || res.added !== 1) throw new Error(`file import failed: ${JSON.stringify(res)}`)
+    }
     const rss = () => app.evaluate(() => process.memoryUsage().rss / 1048576)
     const rssBefore = await rss()
     await page.evaluate(async () => {
       const lib = await window.api.library.get()
-      const song = lib.songs.find((x) => /latency-probe-pad/i.test(x.title))
+      const song = lib.songs.find((x) => /latency-probe-pad|chains/i.test(x.title))
       if (!song) throw new Error('probe pad is not in the library')
       const item = await window.api.soundboard.add(song.id)
       await window.api.soundboard.update(item.id, { hotkey: '1' })
@@ -237,8 +253,17 @@ async function main() {
         continue
       }
       const got = lines.filter((l) => l.stage === s && l.ms >= runStart - 50 && (s === 'worklet' || s === 'speaker' || l.id.startsWith('sfx:')))
-      if (got.length !== PRESSES) throw new Error(`stage ${s}: expected ${PRESSES} lines, got ${got.length}`)
       got.sort((a, b) => a.ms - b.ms)
+      if (s === 'worklet' || s === 'speaker') {
+        // A long pad has quiet gaps, and the worklet reports each sound after 0.5 s of quiet. Take the first report after each press.
+        presses.forEach((p, i) => {
+          const l = got.find((x) => x.ms >= p - 50 && x.ms < (presses[i + 1] ?? Infinity) - 50)
+          if (!l) throw new Error(`stage ${s}: no line after press ${i + 1}`)
+          per[s].push(l.ms - p)
+        })
+        continue
+      }
+      if (got.length !== PRESSES) throw new Error(`stage ${s}: expected ${PRESSES} lines, got ${got.length}`)
       got.forEach((l, i) => per[s].push(l.ms - presses[i]))
     }
     const outLat = median(outputs.filter((_, i) => i >= outputs.length - PRESSES).map((o) => o.output))

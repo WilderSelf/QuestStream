@@ -87,12 +87,12 @@ export function removeMedia(mediaDir: string, storedPath: string): void {
   }
 }
 
-/** Remove orphaned import temp files (e.g. from a crash mid-copy). Call on startup. */
+/** Remove orphaned import temp files (`.import-<uuid>.*`: a copy or a pad download cut short by a crash). Call on startup. */
 export function sweepMediaTemp(mediaDir: string): void {
   try {
     if (!existsSync(mediaDir)) return
     for (const name of readdirSync(mediaDir)) {
-      if (/^\.import-.*\.tmp$/.test(name)) rmSync(join(mediaDir, name), { force: true })
+      if (name.startsWith('.import-')) rmSync(join(mediaDir, name), { force: true })
     }
   } catch (err) {
     console.error('[media] temp sweep failed:', (err as Error).message)

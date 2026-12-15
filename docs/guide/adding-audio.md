@@ -40,6 +40,9 @@ A playlist link brings in every track on the playlist.
 **From files:** drag MP3, FLAC, OGG or WAV files onto **Drop audio files here**, or click
 **browse…** to pick them. QuestStream keeps its own copy of each file.
 
+QuestStream stores the sound of a **Soundboard** link on your computer, so the pad plays at once.
+The item keeps its link. If the download fails, the pad still plays from the link, but it starts later.
+
 Each item shows under **Importing now** while it loads. You can keep working, and any music that
 is playing does not stop.
 
