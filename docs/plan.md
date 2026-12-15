@@ -108,8 +108,160 @@ Acceptance:
 Validate: workflow.json
 Risk: low
 Size-exception: the pad and polish changes must land with the cut that shows them.
+Update 2026-12-15: the pad limit is the 150 ms milestone-2 target. The master is 2560×1440
+with a 1920×1080 downscale. Each shot gets a slow zoom onto its active panel (shot marks in
+`raw/shots.json`). The theme sweep may close the reel before the end card.
 Escalate if: a caption needs a font that the system does not have; a file pad still takes over 300 ms.
-Depends: D3, D4
+Depends: D3, D4, R1, T1
+
+## Milestone 2 — pad latency, then re-shoot (approved 2026-12-15)
+
+Order: P1 → P2 → P3a → P3b → P4 (only if needed) → R1 → T1 → D4 → D5.
+Target (owner-approved 2026-12-15): key press to local sound at 150 ms or less, measured by
+the P1 probe as the median of 10 presses. Discord delay is measured and reported, not targeted.
+Finding before P1 (code read): `src/renderer/src/pcm-player.ts` waits for about 250 ms of sound
+before it plays and then stays about that far behind. Every pad press also starts a new
+`ffmpeg` with `loudnorm`. File pads measured 356–416 ms on 2026-12-15.
+
+### P1 — feat: add a pad latency probe
+Goal: with `QS_LATENCY_PROBE=1`, the app logs one line per stage of a pad press, in
+wall-clock ms: trigger IPC received, ffmpeg spawned, first PCM byte, first mixed frame with
+the pad, frame sent to the renderer, and first pad sample out of the speaker worklet. Stage
+lines carry the pad's input id so one press can be followed. `npm run demo:latency` starts
+the demo profile (D1 helpers), presses key 1 ten times with 3 s gaps, and prints a per-stage
+median table plus the end-to-end median from the PipeWire capture (reuse `measurePadDelay`).
+With the variable unset, nothing is logged and no work is done. This unit changes no timing.
+Files:
+- src/shared/latency.ts — `probeMark(stage, id)`, a no-op unless the variable is set.
+- src/main/bot/Mixer.ts — marks for spawn, first PCM byte and first mixed frame.
+- src/main/bot/DiscordBot.ts — marks for trigger and frame sent to the renderer.
+- src/renderer/src/pcm-player.ts — mark for the first pad sample out of the worklet.
+- scripts/demo/latency.mjs — the 10-press run and the median table.
+Acceptance:
+- The probe prints all six stages for 10 presses and an end-to-end median — check: `npm run build && npm run demo:latency` with the sandbox off — red on: a stage that never logs.
+- The probe agrees with the capture within 40 ms — check: compare the last-stage median with the capture median in the printed table — red on: a mark at the wrong place.
+- With the variable unset there is no output and no timing change — check: `npm test` plus a run of `demo:drive` with no probe lines in its log — red on: a mark that logs always.
+Validate: workflow.json
+Risk: low
+Size-exception: package.json gets the `demo:latency` script (6th file, one line).
+Escalate if: a stage cannot be marked without a timing change; the renderer clock and the main clock disagree by more than 5 ms.
+Depends: none
+
+### P2 — fix: shrink the speaker start buffer
+Goal: lower the start buffer in `src/renderer/src/pcm-player.ts` from about 250 ms to the
+smallest value that has no underruns. Try 40, 60, 80 and 120 ms under load: music, two
+ambience layers and pad presses every 300 ms for 60 s. The worklet already reports underruns
+and overflows. Pick the smallest value with zero underruns in three runs, and record the table
+of values tried in the commit body. The preview player (`preview-player.ts`) does not change.
+Files:
+- src/renderer/src/pcm-player.ts — the new start buffer.
+- scripts/demo/latency.mjs — a `--load` mode that runs the load and prints underruns.
+- tests/pcm-player.test.ts — a test of the ring's prime threshold, if the ring logic can run in node; else note why not.
+Acceptance:
+- Zero underruns in three `--load` runs at the chosen value — check: `npm run demo:latency -- --load` — red on: the 40 ms value, if it shows underruns (show it).
+- The end-to-end median drops by the buffer cut, within 30 ms — check: `npm run demo:latency` before and after — red on: no change (wrong buffer).
+Validate: workflow.json
+Risk: high
+Escalate if: no value under 120 ms has zero underruns; the music path glitches at the chosen value.
+Depends: P1
+
+### P3a — feat: decode pads ahead of time
+Goal: the main process keeps each soundboard pad (global and scene pads) decoded as PCM in
+memory, loudness filter and effect already applied. A press then mixes that PCM at once, with
+no ffmpeg start. Decode happens when a pad is added or changed, and when a scene loads. A pad
+longer than 30 s, or a cache over 64 MB, falls back to the current streaming path. A link pad
+that is not stored on disk also streams (P3b). A cache miss always falls back, never fails.
+Files:
+- src/main/bot/pad-cache.ts — the cache: decode, size cap, evict, lookup.
+- src/main/bot/Mixer.ts — an input that plays from a PCM buffer.
+- src/main/bot/DiscordBot.ts — `playOneShot` uses the cache first.
+- src/main/ipc/library.ts — warm the cache on pad add, change and scene load.
+- tests/pad-cache.test.ts — cap, evict, fallback and effect-key tests.
+Acceptance:
+- A warm file pad meets the 150 ms target — check: `npm run demo:latency` median — red on: the cache disabled (show it).
+- A pad over the cap still plays through the old path — check: `tests/pad-cache.test.ts` — red on: a cap that rejects instead of falls back.
+- No change for music and ambience — check: `npm test` and a `demo:drive` run — red on: a music input routed through the cache.
+Validate: workflow.json
+Risk: high
+Escalate if: memory stays over 64 MB with the cap on; the loudness of a cached pad differs from the streamed pad by more than 1 LU.
+Depends: P2
+
+### P3b — feat: store link pads on disk at import
+Goal: when an item becomes a soundboard pad (import as Soundboard type, or added to the
+soundboard), the app downloads its audio once with yt-dlp into the media folder and plays the
+local copy from then on. The library item keeps its link for packs and re-download. A failed
+download leaves the item as a streaming link and shows one notice. Removing the item removes
+the stored copy.
+Files:
+- src/main/library/pad-store.ts — download, store, remove.
+- src/main/ipc/library.ts — call it on import and soundboard add.
+- src/shared/types.ts — the item field for the stored copy.
+- tests/pad-store.test.ts — path, cleanup and failure tests.
+- docs/guide/adding-audio.md — say that soundboard links are stored for instant play.
+Acceptance:
+- A link pad meets the 150 ms target after import — check: `npm run demo:latency` with a link pad — red on: the pad still streams.
+- A `.questpack` export still holds the link, not a file path — check: `tests/pad-store.test.ts` — red on: a local path in the export.
+Validate: workflow.json
+Risk: high
+Escalate if: the media folder would grow over 500 MB from pads alone.
+Depends: P3a
+
+### P4 — docs: call out the remaining pad delay
+Goal: only if P3a/P3b leave the median over 150 ms. The README and
+`docs/guide/troubleshooting.md` say what causes the delay and how to avoid it. The app shows a
+one-time, dismissible tip beside the soundboard (not a modal) the first time a slow pad plays,
+with a link to the guide. Skip this unit, and record "skipped" in the status table, if the
+target is met.
+Files:
+- README.md — the cause, in one short paragraph.
+- docs/guide/troubleshooting.md — cause and fix.
+- src/renderer/src/components/SoundboardTip.tsx — the tip.
+- src/renderer/src/store.ts — the shown-once flag.
+Acceptance:
+- The tip shows once and never again after dismiss — check: preview MCP screenshot before and after — red on: the tip after dismiss.
+Validate: workflow.json
+Risk: low
+Escalate if: none.
+Depends: P3b
+
+### R1 — feat: re-shoot at 2560×1440 on monitor 1
+Goal: `npm run demo:record` and `npm run demo:remote` capture at 2560×1440, 30 fps, with the
+window full screen on monitor 1 (HDMI-A-1, 2560×1440 at x=1920). Wayland does not let an app
+place its own window, and the KWin rules file is off limits, so run the demo app under XWayland
+(`--ozone-platform=x11`) and place it with `setBounds`. Capture stays window only. The probe
+flash and beep stay in the lead-in. Then re-record all raw clips on the fixed app.
+Files:
+- scripts/demo/drive.mjs — size and place the window.
+- scripts/demo/record.mjs — 2560×1440 capture.
+- scripts/demo/remote.mjs — 2560×1440 desktop clip.
+- scripts/demo/README.md — the monitor setup.
+Acceptance:
+- `desktop.mp4` is 2560×1440 30 fps with sound — check: `ffprobe` — red on: 1920×1080.
+- Sync within 40 ms — check: `node scripts/demo/sync-probe.mjs` — red on: the 200 ms test delay.
+- The window is on monitor 1 — check: window bounds logged by the driver start at x=1920 — red on: a window on monitor 2.
+Validate: workflow.json
+Risk: low
+Escalate if: XWayland cannot place the window on monitor 1.
+Depends: P4
+
+### T1 — feat: add the theme showcase
+Goal: `npm run demo:themes` puts the demo app in one mid-session state (Tavern on air, queue
+filled, pads visible) and captures it once per built-in theme (Daylight, Torchlit, Nord
+Refined, from `BUILTIN_THEMES` in `store.ts`) at 2560×1440, window only. It composites them in
+diagonal bands with thin light seams. Each band gets a chip "01 | DAYLIGHT" with its two swatch
+colours. Outputs in `demo-out/final/`: `themes.png` (2560×1440), `themes-1080.png`, and
+`themes-sweep.mp4` (6 s, the diagonal sweeps across). Real captures only, no retouching.
+Files:
+- scripts/demo/themes.mjs — capture and composite.
+- package.json — the `demo:themes` script.
+- scripts/demo/README.md — theme steps.
+Acceptance:
+- All three outputs exist at the right sizes — check: `ffprobe` — red on: a missing theme.
+- The bands show three different themes with readable chips — check: look at `themes.png` — red on: the same theme twice.
+Validate: workflow.json
+Risk: low
+Escalate if: a theme cannot be set without restarting the app.
+Depends: R1
 
 ## Status table
 | Unit | State | Commit subject |
@@ -120,3 +272,10 @@ Depends: D3, D4
 | D3 | done | feat: record the phone remote |
 | [OWNER] D4 | todo | Discord demo account and bot |
 | D5 | todo | feat: cut the reel |
+| P1 | todo | feat: add a pad latency probe |
+| P2 | todo | fix: shrink the speaker start buffer |
+| P3a | todo | feat: decode pads ahead of time |
+| P3b | todo | feat: store link pads on disk at import |
+| P4 | todo | docs: call out the remaining pad delay |
+| R1 | todo | feat: re-shoot at 2560×1440 on monitor 1 |
+| T1 | todo | feat: add the theme showcase |
