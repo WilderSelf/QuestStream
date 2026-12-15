@@ -17,6 +17,27 @@ export interface ImportRow {
 
 const TERMINAL: ReadonlySet<ImportRow['status']> = new Set(['done', 'duplicate', 'error'])
 
+/** True once an import has ended: the toast for it can then time out. */
+export function isImportFinished(status: ImportProgress['status']): boolean {
+  return TERMINAL.has(status)
+}
+
+/** The toast text for one import progress event. Never empty. */
+export function importToastText(p: ImportProgress): string {
+  switch (p.status) {
+    case 'resolving':
+      return 'Resolving URL…'
+    case 'importing':
+      return `Importing ${p.completed ?? 0}/${p.total ?? '?'}…`
+    case 'done':
+      return `Added ${p.addedSongIds?.length ?? 0} track(s) to your library.`
+    case 'duplicate':
+      return 'Already in your library.'
+    case 'error':
+      return `Import failed: ${p.message ?? 'unknown error'}`
+  }
+}
+
 /**
  * Fold one progress event into the rows (newest row first). Rows are keyed by
  * source url. Terminal states are sticky: a straggling non-terminal event can't
