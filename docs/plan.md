@@ -320,7 +320,7 @@ Depends: R1
 | P1 | done | feat: add a pad latency probe |
 | P2 | done | fix: shrink the speaker start buffer |
 | P2b | done | fix: clock the mixer at a steady 20 ms |
-| P3a | todo | feat: decode pads ahead of time |
+| P3a | done | feat: decode pads ahead of time |
 | P2c | todo | fix: trim the speaker ring to its start buffer |
 | P3b | todo | feat: store link pads on disk at import |
 | P4 | todo | docs: call out the remaining pad delay |

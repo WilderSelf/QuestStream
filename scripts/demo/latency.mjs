@@ -164,6 +164,8 @@ async function main() {
     await acceptDisclaimer(page, log)
     const res = await page.evaluate((p) => window.api.library.addFilePaths([p], { kind: 'sfx' }), PAD_FILE)
     if (!res.ok || res.added !== 1) throw new Error(`file import failed: ${JSON.stringify(res)}`)
+    const rss = () => app.evaluate(() => process.memoryUsage().rss / 1048576)
+    const rssBefore = await rss()
     await page.evaluate(async () => {
       const lib = await window.api.library.get()
       const song = lib.songs.find((x) => /latency-probe-pad/i.test(x.title))
@@ -172,6 +174,9 @@ async function main() {
       await window.api.soundboard.update(item.id, { hotkey: '1' })
     })
     log('setup: probe pad pinned to the global soundboard on key 1')
+    await sleep(1500) // the app decodes the pad in the background (unit P3a)
+    const rssAfter = await rss()
+    console.log(`main process RSS: ${rssBefore.toFixed(0)} MB before the pad, ${rssAfter.toFixed(0)} MB after it is warm`)
     await page.evaluate(() => document.activeElement?.blur())
 
     if (LOAD) await runLoad(app, page, log)
@@ -223,6 +228,10 @@ async function main() {
     // ---- stage lines, paired by order after the run start
     const per = Object.fromEntries(STAGES.map((s) => [s, []]))
     for (const s of STAGES) {
+      if ((s === 'spawn' || s === 'byte') && !lines.some((l) => l.stage === s && l.ms >= runStart - 50 && l.id.startsWith('sfx:'))) {
+        per[s] = null // a warm pad (unit P3a) starts no ffmpeg, so these stages never fire
+        continue
+      }
       const got = lines.filter((l) => l.stage === s && l.ms >= runStart - 50 && (s === 'worklet' || s === 'speaker' || l.id.startsWith('sfx:')))
       if (got.length !== PRESSES) throw new Error(`stage ${s}: expected ${PRESSES} lines, got ${got.length}`)
       got.sort((a, b) => a.ms - b.ms)
@@ -235,6 +244,7 @@ async function main() {
     const rows = []
     let prev = 0
     for (const s of STAGES.slice(0, 6)) {
+      if (!per[s]) { rows.push([s, null, null, null, null]); continue }
       const m = median(per[s])
       rows.push([s, m, m - prev, Math.min(...per[s]), Math.max(...per[s])])
       prev = m
@@ -243,6 +253,7 @@ async function main() {
     console.log('\nPad latency, key press to stage (median of 10 presses, ms)')
     console.log('stage      from press   step    min    max')
     for (const [s, m, step, lo, hi] of rows) {
+      if (m === null) { console.log(`${s.padEnd(10)}       n/a (warm pad: no ffmpeg start)`); continue }
       console.log(`${s.padEnd(10)} ${m.toFixed(0).padStart(9)} ${step.toFixed(0).padStart(6)} ${lo.toFixed(0).padStart(6)} ${hi.toFixed(0).padStart(6)}`)
     }
     const sp = median(per.speaker)

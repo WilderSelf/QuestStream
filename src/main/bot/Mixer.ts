@@ -108,20 +108,69 @@ export const probeMixedIds: string[] = []
 export const probePullGaps: number[] = []
 if (PROBE) (globalThis as { __QS_PULL_GAPS?: number[] }).__QS_PULL_GAPS = probePullGaps
 
+/** A gain that moves toward a target by a fixed step per 20 ms frame (click-free fades). */
+class GainRamp {
+  private gain: number
+  private target: number
+  private step = 1
+
+  constructor(initial: number) {
+    this.gain = clamp01(initial)
+    this.target = this.gain
+  }
+
+  set(target: number, rampMs: number): void {
+    this.target = clamp01(target)
+    if (rampMs <= 0) {
+      this.gain = this.target
+      this.step = 1
+    } else {
+      const frames = Math.max(1, rampMs / FRAME_MS)
+      this.step = Math.abs(this.target - this.gain) / frames
+    }
+  }
+
+  /** Move one frame and return the gain to use for it. */
+  advance(): number {
+    if (this.gain < this.target) this.gain = Math.min(this.target, this.gain + this.step)
+    else if (this.gain > this.target) this.gain = Math.max(this.target, this.gain - this.step)
+    return this.gain
+  }
+
+  get silent(): boolean {
+    return this.gain === 0 && this.target === 0
+  }
+}
+
+/** What the mixer needs from an input. MixerInput streams from ffmpeg. PcmInput plays a cached buffer. */
+export interface MixSource {
+  readonly id: string
+  paused: boolean
+  removeWhenSilent: boolean
+  readonly done: boolean
+  readFrame(out: Int32Array): void
+  setGain(target: number, rampMs: number): void
+  kill(): void
+}
+
+/** Sum one 20 ms frame of 16-bit PCM into `out`, scaled by `gain`. */
+function sumFrame(out: Int32Array, data: Buffer, gain: number): void {
+  const samples = data.length >> 1
+  for (let i = 0; i < samples; i++) out[i] += data.readInt16LE(i * 2) * gain
+}
+
 /**
  * One mixer input: yt-dlp downloads the audio, ffmpeg loudness-normalizes it to
  * raw PCM (real-time `loudnorm`, no perceptible delay), and we buffer the PCM so
  * the mixer can pull fixed 20ms frames on demand. Gain is interpolated per frame
  * for click-free fades/crossfades.
  */
-export class MixerInput {
+export class MixerInput implements MixSource {
   private chunks: Buffer[] = []
   private queued = 0
   private closed = false
   private ended = false
-  private gain: number
-  private target: number
-  private step = 1
+  private readonly ramp: GainRamp
   private ytdlp: ChildProcessWithoutNullStreams | null = null
   private ffmpeg: ChildProcessWithoutNullStreams | null = null
   private realBytes = 0
@@ -146,8 +195,7 @@ export class MixerInput {
     readonly song: Song,
     private readonly opts: InputOpts = {}
   ) {
-    this.gain = clamp01(opts.gain ?? 1)
-    this.target = this.gain
+    this.ramp = new GainRamp(opts.gain ?? 1)
     this.onEnd = opts.onEnd
     this.onError = opts.onError
     this.attempts = buildResolveAttempts(song.sourceType, cookieArgs().length > 0)
@@ -338,20 +386,7 @@ export class MixerInput {
 
   /** Set a new target gain reached over `rampMs` (0 = immediate). */
   setGain(target: number, rampMs: number): void {
-    this.target = clamp01(target)
-    if (rampMs <= 0) {
-      this.gain = this.target
-      this.step = 1
-    } else {
-      const frames = Math.max(1, rampMs / FRAME_MS)
-      this.step = Math.abs(this.target - this.gain) / frames
-    }
-  }
-
-  private advanceGain(): number {
-    if (this.gain < this.target) this.gain = Math.min(this.target, this.gain + this.step)
-    else if (this.gain > this.target) this.gain = Math.max(this.target, this.gain - this.step)
-    return this.gain
+    this.ramp.set(target, rampMs)
   }
 
   private take(n: number): Buffer {
@@ -385,7 +420,7 @@ export class MixerInput {
   }
 
   get isSilent(): boolean {
-    return this.gain === 0 && this.target === 0
+    return this.ramp.silent
   }
 
   get positionSec(): number {
@@ -423,11 +458,7 @@ export class MixerInput {
       probeMark('mixed', this.id)
       probeMixedIds.push(this.id)
     }
-    const g = this.advanceGain()
-    const samples = data.length >> 1
-    for (let i = 0; i < samples; i++) {
-      out[i] += data.readInt16LE(i * 2) * g
-    }
+    sumFrame(out, data, this.ramp.advance())
     if (this.removeWhenSilent && this.isSilent) this.kill()
   }
 
@@ -451,6 +482,60 @@ export class MixerInput {
 }
 
 /**
+ * A one-shot that plays from decoded PCM in memory (a warm soundboard pad). It has no child
+ * process, so adding it costs nothing and its first frame is mixed on the next tick. Gain, the
+ * end callback and removal work as for MixerInput.
+ */
+export class PcmInput implements MixSource {
+  private pos = 0
+  private ended = false
+  private readonly ramp: GainRamp
+  private probeMixed = false
+  removeWhenSilent = false
+  paused = false
+  onEnd?: () => void
+
+  constructor(
+    readonly id: string,
+    private readonly pcm: Buffer,
+    opts: { gain?: number; onEnd?: () => void } = {}
+  ) {
+    this.ramp = new GainRamp(opts.gain ?? 1)
+    this.onEnd = opts.onEnd
+  }
+
+  get done(): boolean {
+    return this.ended
+  }
+
+  setGain(target: number, rampMs: number): void {
+    this.ramp.set(target, rampMs)
+  }
+
+  readFrame(out: Int32Array): void {
+    if (this.ended) return
+    const end = Math.min(this.pos + FRAME_BYTES, this.pcm.length)
+    const data = this.pcm.subarray(this.pos, end)
+    this.pos = end
+    if (!this.probeMixed && data.length > 0 && PROBE) {
+      this.probeMixed = true
+      probeMark('mixed', this.id)
+      probeMixedIds.push(this.id)
+    }
+    sumFrame(out, data, this.ramp.advance())
+    if (this.pos >= this.pcm.length) {
+      this.ended = true
+      this.onEnd?.()
+    }
+    if (this.removeWhenSilent && this.ramp.silent) this.kill()
+  }
+
+  kill(): void {
+    this.ended = true
+  }
+}
+
+/**
  * Sums any number of MixerInputs into a single continuous PCM stream for Discord.
  * The stream never ends — it emits silence when idle — so the voice connection
  * stays warm and inputs can come and go (music crossfades, ambience loops) live.
@@ -458,7 +543,7 @@ export class MixerInput {
 export class Mixer {
   /** Optional tap on every mixed frame (used for local monitoring). */
   onFrame: ((frame: Buffer) => void) | null = null
-  private inputs = new Map<string, MixerInput>()
+  private inputs = new Map<string, MixSource>()
   private acc = new Int32Array(INT16_PER_FRAME)
   // Frame-cadence diagnostics (A3): the AudioPlayer pulls a frame every ~20ms. A pull that
   // arrives much later means the producer/event loop fell behind — the root cause of the
@@ -517,8 +602,18 @@ export class Mixer {
     return input
   }
 
+  /** Add a one-shot that plays from decoded PCM (no ffmpeg). Replaces any input with the same id. */
+  addPcmInput(id: string, pcm: Buffer, opts: { gain?: number; onEnd?: () => void } = {}): PcmInput {
+    this.removeInput(id, 0)
+    const input = new PcmInput(id, pcm, opts)
+    this.inputs.set(id, input)
+    return input
+  }
+
+  /** A streaming input by id. Cached pad inputs are not returned (nothing asks for them). */
   getInput(id: string): MixerInput | undefined {
-    return this.inputs.get(id)
+    const input = this.inputs.get(id)
+    return input instanceof MixerInput ? input : undefined
   }
 
   setGain(id: string, gain: number, rampMs = 0): void {

@@ -44,13 +44,14 @@ async function guarded<T extends { ok: boolean }>(
 }
 
 const YTDLP_FIRST_CHECK_MS = 10_000
+const PAD_WARM_DELAY_MS = 1500
 const YTDLP_CHECK_EVERY_MS = 24 * 60 * 60 * 1000
 
 // Set by registerLibraryIpc. index.ts calls startYtdlpScheduler() once, after the window
 // exists, so registering the handlers never starts a timer or touches the network.
 let startScheduler: (() => void) | null = null
 
-/** Start the yt-dlp update checks: one ~10 s from now, then every 24 h. Call from index.ts only. */
+/** Start the startup timers: the pad warm-up, then the yt-dlp update checks (one ~10 s from now, then every 24 h). Call from index.ts only. */
 export function startYtdlpScheduler(): void {
   startScheduler?.()
 }
@@ -103,7 +104,10 @@ export function registerLibraryIpc(ctx: IpcContext): void {
   const checkYtdlp = async (manual: boolean): Promise<YtDlpStatus> => {
     if (isUpdating()) return ytStatus
     if (manual) pushYt({ phase: 'checking' })
-    const [current, latest] = await Promise.all([currentYtDlpVersion(), latestYtDlpVersion()])
+    // Each call blocks the main thread for about 13 ms (the yt-dlp spawn, the first fetch). Run them
+    // in separate gaps between mixer frames, so the check cannot make a frame late.
+    const inGap = <T>(fn: () => Promise<T>): Promise<T> => new Promise((res, rej) => bot.afterFrame(() => fn().then(res, rej)))
+    const [current, latest] = await Promise.all([inGap(currentYtDlpVersion), inGap(latestYtDlpVersion)])
     if (isUpdating()) return ytStatus // an update began while we waited
     if (!latest) {
       return manual
@@ -138,6 +142,10 @@ export function registerLibraryIpc(ctx: IpcContext): void {
 
   startScheduler = () => {
     const tick = (): void => void checkYtdlp(false).catch((e) => console.error('[yt-dlp] check failed', e))
+    // Decode the global soundboard once the window has had time to load (registering starts no timer).
+    setTimeout(() => {
+      for (const item of store.view().soundboard) warmSong(item.songId)
+    }, PAD_WARM_DELAY_MS).unref()
     setTimeout(tick, YTDLP_FIRST_CHECK_MS).unref()
     setInterval(tick, YTDLP_CHECK_EVERY_MS).unref()
   }
@@ -340,6 +348,7 @@ export function registerLibraryIpc(ctx: IpcContext): void {
 
   handle(IPC.librarySetEffect, (_e, songId: string, effect: string | null) => {
     store.setEffect(songId, effect)
+    if (padSongIds().has(songId)) warmSong(songId) // the effect is in the cache key: decode again
     broadcastLibrary()
   })
   handle(IPC.libraryRetag, (_e, songId: string, payload: RetagPayload) => {
@@ -355,23 +364,46 @@ export function registerLibraryIpc(ctx: IpcContext): void {
   handle(IPC.libraryDeleteSong, (_e, songId: string) => {
     const song = store.getSong(songId)
     store.deleteSong(songId)
+    dropUnusedPads()
     // Content-addressed media is 1:1 with its song, so deleting it orphans the file.
     if (song?.sourceType === 'local') removeMedia(mediaDir, song.url)
     broadcastLibrary()
   })
 
   // ---- soundboard ----
+  // Pads are decoded ahead of time (PadCache, via the bot). Decode runs in the background and a
+  // press that finds no decode streams as before, so none of this can fail a press.
+  const warmSong = (songId: string | undefined): void => {
+    const song = songId ? store.getSong(songId) : undefined
+    if (song) bot.warmPad(song)
+  }
+  const warmScene = (sceneId: string): void => {
+    const scene = store.view().scenes.find((s) => s.id === sceneId)
+    for (const pad of scene?.pads ?? []) warmSong(pad.songId)
+  }
+  /** Song ids that any pad, global or in a scene, still uses. */
+  const padSongIds = (): Set<string> => {
+    const db = store.view()
+    const ids = new Set(db.soundboard.map((i) => i.songId))
+    for (const sc of db.scenes) for (const p of sc.pads ?? []) ids.add(p.songId)
+    return ids
+  }
+  const dropUnusedPads = (): void => bot.retainPads(padSongIds())
   handle(IPC.soundboardAdd, (_e, songId: string) => {
     const item = store.addSoundboardItem(songId)
+    warmSong(item.songId)
     broadcastLibrary()
     return item
   })
   handle(IPC.soundboardUpdate, (_e, id: string, patch: Partial<SoundboardItem>) => {
     store.updateSoundboardItem(id, patch)
+    warmSong(store.getSoundboardItem(id)?.songId)
+    dropUnusedPads()
     broadcastLibrary()
   })
   handle(IPC.soundboardRemove, (_e, id: string) => {
     store.removeSoundboardItem(id)
+    dropUnusedPads()
     broadcastLibrary()
   })
   handle(IPC.soundboardTrigger, (_e, id: string) => {
@@ -403,15 +435,19 @@ export function registerLibraryIpc(ctx: IpcContext): void {
   })
   handle(IPC.sceneSave, (_e, scene: SceneInput) => {
     const saved = store.saveScene(scene)
+    warmScene(saved.id)
+    dropUnusedPads()
     broadcastLibrary()
     return saved
   })
   handle(IPC.sceneDelete, (_e, id: string) => {
     store.deleteScene(id)
+    dropUnusedPads()
     broadcastLibrary()
   })
   handle(IPC.sceneMarkPlayed, (_e, id: string) => {
     store.markScenePlayed(id)
+    warmScene(id) // the scene went live: its pads are decoded before the first press
     broadcastLibrary() // the scene page shows "Last played" live
   })
 

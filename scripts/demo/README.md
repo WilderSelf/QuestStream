@@ -111,6 +111,7 @@ Run `npm run build && npm run demo:latency` with the sound of other apps off.
 - With `QS_LATENCY_PROBE=1` the app logs one `[probe]` line per stage of each press. The script prints the median time from the key press to each stage.
 - The `capture` row comes from the PipeWire output monitor. The script compares it with the `speaker` row and fails if they differ by more than 40 ms.
 - The milestone-2 target is a median of 150 ms or less for `capture` (`docs/plan.md`).
+- A warm file pad (unit P3a) starts no ffmpeg, so the `spawn` and `byte` rows print `n/a`. The script also prints the RSS of the main process before the pad and after it is warm. Set `QS_PAD_CACHE=0` to stream every pad as before, to compare.
 
 ## Output
 Everything goes under `demo-out/`, which git ignores. Raw takes are in `demo-out/raw/`
