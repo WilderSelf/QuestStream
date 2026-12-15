@@ -17,6 +17,7 @@ import {
   type AudioResource
 } from '@discordjs/voice'
 import { Mixer, FRAME_BYTES, clamp01, probeMixedIds } from './Mixer'
+import { PadCache } from './pad-cache'
 import { pickNextDelay, pickFromPool } from './random'
 import type {
   GuildInfo,
@@ -179,6 +180,7 @@ export class DiscordBot extends EventEmitter {
   private player: AudioPlayer
   private resource: AudioResource | null = null
   private readonly mixer = new Mixer()
+  private readonly pads: PadCache
   private feed: MixFeed | null = null
   private readonly clock = new MixClock(() => this.mixTick())
   private disposed = false
@@ -214,6 +216,8 @@ export class DiscordBot extends EventEmitter {
   /** @param mediaDir absolute path of the app's local-media folder; local songs must live under it. */
   constructor(private readonly mediaDir: string) {
     super()
+    this.pads = new PadCache({ mediaDir })
+    if (process.env.QS_PAD_CACHE === '0') this.pads.enabled = false // test switch: always stream pads
     this.player = createAudioPlayer({
       behaviors: { noSubscriber: NoSubscriberBehavior.Play }
     })
@@ -234,6 +238,26 @@ export class DiscordBot extends EventEmitter {
 
   private mixTick(): void {
     this.feed?.offer(this.mixer.produceFrame())
+    const job = this.frameJobs.shift()
+    if (job) setImmediate(job) // runs right after this frame, with the whole 20 ms before the next one
+  }
+
+  private frameJobs: Array<() => void> = []
+
+  /**
+   * Run `fn` just after the next mixed frame. Work that blocks the main thread for 10 ms or more
+   * (spawning yt-dlp, the first `fetch`) fits between two frames there, so it cannot make a frame
+   * late. If no frame comes within 100 ms, `fn` runs anyway.
+   */
+  afterFrame(fn: () => void): void {
+    let done = false
+    const run = (): void => {
+      if (done) return
+      done = true
+      fn()
+    }
+    this.frameJobs.push(run)
+    setTimeout(run, 100).unref()
   }
 
   /** Make the Discord resource and give it to the player. Also used to restart a stopped player. */
@@ -625,6 +649,14 @@ export class DiscordBot extends EventEmitter {
     const id = `sfx:${++this.sfxCounter}`
     probeMark('trigger', id)
     if (duckUnderMusic) this.addDuck(id)
+    // A warm pad mixes from memory at once, with no ffmpeg start. A miss streams as before,
+    // and starts a decode so the next press is warm.
+    const pcm = this.pads.get(song)
+    if (pcm) {
+      this.mixer.addPcmInput(id, pcm, { gain: clamp01(gain), onEnd: () => this.removeDuck(id) })
+      return
+    }
+    this.pads.warm(song)
     this.mixer.addInput(id, song, {
       gain: clamp01(gain),
       loop: false,
@@ -634,6 +666,16 @@ export class DiscordBot extends EventEmitter {
         this.emit('notice', { message: `Sound “${song.title}” failed: ${reason}`, kind: 'error', code: 'playback-failed' })
       }
     })
+  }
+
+  /** Decode a soundboard pad in the background so its next press starts at once. */
+  warmPad(song: Song): void {
+    if (this.playable(song)) this.pads.warm(song)
+  }
+
+  /** Drop every cached pad whose song id is not in `keep`. */
+  retainPads(keep: ReadonlySet<string>): void {
+    this.pads.retain(keep)
   }
 
   /** Manual "narration" duck: hold the music down while the GM talks. */
