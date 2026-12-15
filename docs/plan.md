@@ -323,6 +323,6 @@ Depends: R1
 | P3a | done | feat: decode pads ahead of time |
 | P2c | done | fix: trim the speaker ring to its start buffer |
 | P3b | done | feat: store link pads on disk at import |
-| P4 | todo | docs: call out the remaining pad delay |
+| P4 | skipped | docs: call out the remaining pad delay (target met: file pads 143–149 ms, link pads 139–154 ms, median 146) |
 | R1 | todo | feat: re-shoot at 2560×1440 on monitor 1 |
 | T1 | todo | feat: add the theme showcase |
