@@ -106,8 +106,8 @@ Depends: D3, D4
 | Unit | State | Commit subject |
 |------|-------|----------------|
 | [OWNER] O1 develop a new plan | done | docs: new plan |
-| D1 | todo | chore: add Playwright and a scripted demo driver |
-| D2 | todo | feat: record the demo with audio |
+| D1 | done | chore: add Playwright and a scripted demo driver |
+| D2 | done | feat: record the demo with audio |
 | D3 | todo | feat: record the phone remote |
 | [OWNER] D4 | todo | Discord demo account and bot |
 | D5 | todo | feat: cut the reel |
