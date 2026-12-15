@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Cut a real GitHub Release of QuestStream so the in-app auto-updater can be exercised
-# end-to-end. Builds the AppImage AND the latest-linux.yml update manifest, then lets
-# electron-builder upload BOTH to a GitHub Release. electron-updater needs the .yml
+# end-to-end. Builds the Linux AppImage + latest-linux.yml AND the Windows NSIS installer +
+# latest.yml, then lets electron-builder upload all of them to one GitHub Release. The Windows
+# build runs here on Linux: electron-builder uses wine to stamp the exe's icon and version. electron-updater needs the .yml
 # sitting next to the .AppImage on the release to detect a newer version — uploading
 # only the AppImage silently breaks auto-update, which is the whole thing we're testing.
 #
@@ -49,6 +50,7 @@ done
 
 # electron-builder's GitHub publisher reads GH_TOKEN / GITHUB_TOKEN. Fail early with a
 # clear message rather than building for two minutes and dying at the upload step.
+command -v wine >/dev/null || { echo "error: wine not found — needed to build the Windows installer (sudo dnf install wine)." >&2; exit 1; }
 if [ "$DRYRUN" -eq 0 ] && [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ]; then
   echo "error: no GH_TOKEN/GITHUB_TOKEN set — needed to upload the release." >&2
   echo "       export GH_TOKEN=\"\$(gh auth token)\"   # or a PAT with repo scope" >&2
@@ -117,6 +119,12 @@ if [ ! -x "$ROOT/bin/yt-dlp" ]; then
   echo "==> Fetching bundled binaries (yt-dlp/ffmpeg/ffprobe/deno)"
   npm run pack:binaries
 fi
+# The Windows installer bundles the .exe copies from the same bin/ (electron-builder.yml
+# keeps each platform's files apart).
+if [ ! -f "$ROOT/bin/yt-dlp.exe" ]; then
+  echo "==> Fetching bundled Windows binaries (yt-dlp/ffmpeg/ffprobe/deno .exe)"
+  bash scripts/fetch-binaries.sh win
+fi
 
 echo "==> Gate: typecheck + tests"
 npm run typecheck
@@ -128,12 +136,14 @@ npm test
 if [ "$DRAFT" -eq 1 ]; then RELEASE_TYPE="draft"; else RELEASE_TYPE="release"; fi
 
 if [ "$DRYRUN" -eq 1 ]; then
-  echo "==> DRY RUN: building AppImage + latest-linux.yml, NOT uploading"
+  echo "==> DRY RUN: building AppImage + Windows installer + update manifests, NOT uploading"
   npm run build
-  npx --no-install electron-builder --linux AppImage --publish never
+  npx --no-install electron-builder --linux AppImage --win nsis --publish never
   echo
-  echo "    Artifacts in dist/ (these two would be uploaded to the release):"
-  ls -1 "$ROOT"/dist/QuestStream-*-x86_64.AppImage "$ROOT"/dist/latest-linux.yml 2>/dev/null | sed 's/^/      /'
+  echo "    Artifacts in dist/ (these would be uploaded to the release):"
+  ls -1 "$ROOT"/dist/QuestStream-*-x86_64.AppImage "$ROOT"/dist/latest-linux.yml \
+    "$ROOT"/dist/QuestStream-*-Setup.exe "$ROOT"/dist/QuestStream-*-Setup.exe.blockmap \
+    "$ROOT"/dist/latest.yml 2>/dev/null | sed 's/^/      /'
   # Read-only: undo the version bump so the repo is exactly as we found it. `npm version`
   # touches BOTH package.json and package-lock.json, so revert both.
   git checkout -- package.json package-lock.json 2>/dev/null || true
@@ -164,14 +174,16 @@ else
 fi
 
 echo "==> Building + publishing GitHub release (type: $RELEASE_TYPE)"
-# --publish always: upload the AppImage + latest-linux.yml to the release for tag v$VER.
+# --publish always: upload the AppImage + latest-linux.yml and the Windows installer +
+# blockmap + latest.yml to the release for tag v$VER.
 # -c.publish.releaseType: override electron-builder's default ("draft") per the --draft flag.
 npm run build
-npx --no-install electron-builder --linux AppImage --publish always \
+npx --no-install electron-builder --linux AppImage --win nsis --publish always \
   -c.publish.releaseType="$RELEASE_TYPE"
 
 echo
-echo "==> Done. Release v$VER is up with QuestStream-$VER-x86_64.AppImage + latest-linux.yml."
+echo "==> Done. Release v$VER is up with QuestStream-$VER-x86_64.AppImage + latest-linux.yml"
+echo "    and QuestStream-$VER-Setup.exe + latest.yml."
 if [ "$DRAFT" -eq 1 ]; then
   echo "    It is a DRAFT — publish it in the GitHub Releases UI before testing auto-update."
 fi
