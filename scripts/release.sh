@@ -110,21 +110,26 @@ if [ "$CUR" != "$VER" ]; then
   npm version "$VER" --no-git-tag-version >/dev/null
 fi
 
+# Point the docs' direct download links (README + install guide) at this version's files, so
+# the release commit carries links that work the moment the release is published.
+DOC_LINK_FILES=(README.md docs/guide/install.md)
+sed -E -i \
+  -e "s#releases/download/v[0-9]+\.[0-9]+\.[0-9]+/#releases/download/v$VER/#g" \
+  -e "s#QuestStream-[0-9]+\.[0-9]+\.[0-9]+-#QuestStream-$VER-#g" \
+  "${DOC_LINK_FILES[@]}"
+
 echo "==> Installing deps"
 npm install
 
-# The AppImage bundles yt-dlp/ffmpeg/ffprobe/deno from bin/; fetch them if missing so we
-# never ship a release that can't actually fetch or decode audio.
-if [ ! -x "$ROOT/bin/yt-dlp" ]; then
-  echo "==> Fetching bundled binaries (yt-dlp/ffmpeg/ffprobe/deno)"
-  npm run pack:binaries
-fi
-# The Windows installer bundles the .exe copies from the same bin/ (electron-builder.yml
-# keeps each platform's files apart).
-if [ ! -f "$ROOT/bin/yt-dlp.exe" ]; then
-  echo "==> Fetching bundled Windows binaries (yt-dlp/ffmpeg/ffprobe/deno .exe)"
-  bash scripts/fetch-binaries.sh win
-fi
+# Fetch the bundled tools fresh on EVERY release. Reusing an old bin/ shipped v0.6.0's
+# AppImage with a six-month-old yt-dlp that YouTube already blocked (HTTP 403).
+# The Windows installer takes the .exe copies from the same bin/ (electron-builder.yml keeps
+# each platform's files apart).
+echo "==> Fetching fresh bundled binaries (yt-dlp/ffmpeg/ffprobe/deno)"
+npm run pack:binaries
+echo "==> Fetching fresh bundled Windows binaries (yt-dlp/ffmpeg/ffprobe/deno .exe)"
+bash scripts/fetch-binaries.sh win
+echo "    Bundled yt-dlp: $("$ROOT/bin/yt-dlp" --version)"
 
 echo "==> Gate: typecheck + tests"
 npm run typecheck
@@ -145,8 +150,8 @@ if [ "$DRYRUN" -eq 1 ]; then
     "$ROOT"/dist/QuestStream-*-Setup.exe "$ROOT"/dist/QuestStream-*-Setup.exe.blockmap \
     "$ROOT"/dist/latest.yml 2>/dev/null | sed 's/^/      /'
   # Read-only: undo the version bump so the repo is exactly as we found it. `npm version`
-  # touches BOTH package.json and package-lock.json, so revert both.
-  git checkout -- package.json package-lock.json 2>/dev/null || true
+  # touches BOTH package.json and package-lock.json, so revert both, plus the doc links.
+  git checkout -- package.json package-lock.json "${DOC_LINK_FILES[@]}" 2>/dev/null || true
   echo "    Reverted version bump. Nothing committed, tagged, or uploaded."
   exit 0
 fi
@@ -159,8 +164,8 @@ fi
 echo "==> Recording release commit + tag v$VER"
 # `npm version` bumped both package.json and package-lock.json — commit both so the tree is
 # clean after the release (committing only package.json would leave the lockfile dangling).
-if ! git diff --quiet -- package.json package-lock.json; then
-  git commit -m "release: v$VER" -- package.json package-lock.json >/dev/null
+if ! git diff --quiet -- package.json package-lock.json "${DOC_LINK_FILES[@]}"; then
+  git commit -m "release: v$VER" -- package.json package-lock.json "${DOC_LINK_FILES[@]}" >/dev/null
 fi
 git tag -a "v$VER" -m "release: v$VER"
 
