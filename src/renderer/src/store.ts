@@ -23,7 +23,7 @@ import { defaultGroupBy, normalizeTag, KIND_ORDER } from '@shared/taxonomy'
 import { resolveKey, scenePadTriggerId } from '@shared/keymap'
 import { nextQueueIndex } from '@shared/queue-policy'
 import { buildRecallPlan, type RecallOptions, type RecallPlan } from '@shared/scene-recall'
-import { reduceImportRows, type ImportRow } from '@shared/import-flow'
+import { reduceImportRows, isImportFinished, type ImportRow } from '@shared/import-flow'
 import {
   newTriage,
   reduceTriage,
@@ -723,7 +723,7 @@ export const useStore = create<State>((set, get) => ({
     window.api.library.onChanged((snap) => set({ library: snap }))
     window.api.library.onImportProgress((p) => {
       set({ importStatus: p, importRows: reduceImportRows(get().importRows, p) })
-      if (p.status === 'done' || p.status === 'error') {
+      if (isImportFinished(p.status)) {
         setTimeout(() => {
           if (get().importStatus === p) set({ importStatus: null })
         }, 4000)

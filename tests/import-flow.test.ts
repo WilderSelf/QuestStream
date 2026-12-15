@@ -5,6 +5,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   reduceImportRows,
+  isImportFinished,
+  importToastText,
   isUntagged,
   untaggedInbox,
   type ImportRow
@@ -98,4 +100,20 @@ test('untaggedInbox lists untagged songs newest-added first', () => {
     inbox.map((s) => s.id),
     ['new', 'old']
   )
+})
+
+test('isImportFinished: done, duplicate and error end an import', () => {
+  assert.equal(isImportFinished('done'), true)
+  assert.equal(isImportFinished('duplicate'), true)
+  assert.equal(isImportFinished('error'), true)
+  assert.equal(isImportFinished('resolving'), false)
+  assert.equal(isImportFinished('importing'), false)
+})
+
+test('importToastText is never empty, and a duplicate says so', () => {
+  const statuses = ['resolving', 'importing', 'done', 'duplicate', 'error'] as const
+  for (const status of statuses) {
+    assert.notEqual(importToastText({ url: 'u', status }), '', status)
+  }
+  assert.equal(importToastText({ url: 'u', status: 'duplicate' }), 'Already in your library.')
 })

@@ -1,5 +1,6 @@
 import { useStore } from '../store'
 import { Icon } from './Icon'
+import { importToastText } from '@shared/import-flow'
 
 export function Toast(): JSX.Element | null {
   const imp = useStore((s) => s.importStatus)
@@ -31,23 +32,7 @@ export function Toast(): JSX.Element | null {
 
   if (!imp) return null
 
-  let text: string
-  switch (imp.status) {
-    case 'resolving':
-      text = 'Resolving URL…'
-      break
-    case 'importing':
-      text = `Importing ${imp.completed ?? 0}/${imp.total ?? '?'}…`
-      break
-    case 'done':
-      text = `Added ${imp.addedSongIds?.length ?? 0} track(s) to your library.`
-      break
-    case 'error':
-      text = `Import failed: ${imp.message ?? 'unknown error'}`
-      break
-    default:
-      text = ''
-  }
+  const text = importToastText(imp)
 
   return (
     <div className={`toast ${imp.status === 'error' ? 'error' : ''}`} role="status" aria-live="polite">
