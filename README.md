@@ -1,113 +1,59 @@
 # QuestStream
 
-A bring-your-own-audio **mixer for tabletop game masters**. Build a soundtrack
-from your own files or links, layer ambience and one-shot effects, snapshot whole
-**scenes**, and play it to your table — on your own speakers or streamed into a
-Discord voice channel. Winamp-style three-pane library, [Nord](https://www.nordtheme.com/)
-theme, Electron + React + TypeScript.
+A bring-your-own-audio **mixer for tabletop game masters**. Play music from your own files or
+links, layer ambience under it, fire sound effects, and save the whole mix as a **scene** that
+one key restores. Play it on your own speakers or stream it into a Discord voice channel.
 
-> You don’t need Discord to start — the **local jukebox** plays on your machine
-> right away. Add a bot token only when you want to stream into a voice channel.
+![QuestStream with music, ambience and a sound effect loaded](docs/images/hero-live-mix.png)
 
-<!-- Screenshot: drop an image at docs/screenshot.png and uncomment the next line -->
-<!-- ![QuestStream](docs/screenshot.png) -->
+## Download
 
-## Install (Linux · AppImage)
+| System | File |
+|---|---|
+| Windows 10 or 11 (64-bit) | [`QuestStream-<version>-Setup.exe`](https://github.com/WilderSelf/QuestStream/releases/latest) |
+| Linux (x86_64) | [`QuestStream-<version>-x86_64.AppImage`](https://github.com/WilderSelf/QuestStream/releases/latest) |
 
-Download the latest `.AppImage` from the
-[**Releases**](https://github.com/WilderSelf/QuestStream/releases/latest) page, then:
+The tools that QuestStream needs are included. QuestStream updates itself.
+For the install steps, read [Install](docs/guide/install.md). macOS is not supported yet.
 
-```bash
-chmod +x QuestStream-*.AppImage
-./QuestStream-*.AppImage
-# no FUSE? → ./QuestStream-*.AppImage --appimage-extract-and-run
-```
+## Start in four steps
 
-It's a single self-contained file — `yt-dlp`, `ffmpeg`, `ffprobe`, and `deno` are bundled,
-nothing to install separately. On first launch it offers to **add itself to your
-applications menu** (one click), and it **auto-updates** from GitHub Releases.
+1. **[Install](docs/guide/install.md)** QuestStream and start it.
+2. **[Add audio](docs/guide/adding-audio.md)**: paste a link or drop audio files, and select Music, Ambience or Soundboard.
+3. **[Build a live mix](docs/guide/live-mix.md)**: queue music, layer ambience and add soundboard buttons.
+4. **[Save it as a scene](docs/guide/scenes.md)** and play it with `F1`–`F8`.
 
-> x86_64 Linux. Settings live in `~/.config/QuestStream/`. Prefer a sandbox? A Flatpak
-> build is also available — see [PACKAGING.md](PACKAGING.md) (cookies-file mode only there).
+You do not need Discord to start. When you want to stream into a voice channel, read
+[Play into Discord](docs/guide/discord.md).
+
+## User guide
+
+| Page | What you learn |
+|---|---|
+| [Install](docs/guide/install.md) | Download and install on Windows or Linux. |
+| [First launch](docs/guide/first-launch.md) | The parts of the main window and the seeker. |
+| [Add audio](docs/guide/adding-audio.md) | Import links and files, tag them and rename them. |
+| [Build a live mix](docs/guide/live-mix.md) | Music queue, ambience layers, soundboard and duck. |
+| [Scenes and playlists](docs/guide/scenes.md) | Save a mix, play it with one key and share it. |
+| [Play into Discord](docs/guide/discord.md) | Make a bot and stream into a voice channel. |
+| [Phone and Stream Deck remote](docs/guide/remote.md) | Control QuestStream from across the table. |
+| [Settings](docs/guide/settings.md) | Theme, size, output device and playback tools. |
+| [Troubleshooting](docs/guide/troubleshooting.md) | Fix links that do not play, and other problems. |
+
+The guide also lists all [keyboard shortcuts](docs/guide/README.md#keyboard-shortcuts).
 
 ## Features
 
-- **Bring your own audio** — import **local files** (MP3/FLAC/WAV/OGG/…) or paste a
-  link (YouTube, SoundCloud, Bandcamp, and other `yt-dlp`-supported sites) into the
-  **import workbench**: drop files or paste a link and keep working while arrivals
-  stream in (duplicates say so honestly). Then run untagged items through
-  **tag triage** — audition each one over a GM-only preview and tag as you listen.
-- **Live mixer for GMs** — a music queue with crossfade, plus **ambience layers**
-  that loop under it (rain, crowd, fire), each with its own volume.
-- **Organic one-shots** — turn a layer into a **random** mode that fires sounds from
-  a pool at random intervals (a distant wolf howl, a creaking timber).
-- **Soundboard** — drag a track to make a one-shot effect, bind a **hotkey**, and
-  optionally **duck** the music while it plays. A manual narration-duck button too.
-- **Scenes** — editable documents, not just snapshots: build them in the **scene
-  builder** (track list with a start marker, per-scene crossfade and end-of-list
-  behavior, ambience layers, per-scene sound pads, a GM note), open them on a
-  **scene page** with zero audio side effects, and **preview them privately**
-  while the table keeps hearing the live mix. Play with Music/Ambience include
-  toggles, or one-press recall on **F1–F8**. Plus classic playlists.
-- **Find anything** — **⌘/Ctrl+K** opens the seeker: tracks, scenes, and actions
-  from one input, anywhere in the app.
-- **Share packs** — export a scene or playlist as a portable `.questpack` (metadata
-  only, no audio) and import others’.
-- **DSP presets** — colour a track with Cavern / Telephone / Old Radio / Underwater.
-- **Phone / Stream Deck remote** — enable the LAN remote in Settings and scan the QR with
-  your phone to control playback, scenes and the soundboard from across the table. Pairing
-  hands the phone a bearer token (the QR carries only a one-time code). For a Stream Deck or
-  other non-browser HTTP client, reveal the raw token under Settings → Advanced and send it
-  as `Authorization: Bearer <token>` to `POST /api/cmd`.
-- **Local-first** — your library, scenes, imported audio and bot token live on your
-  machine. No accounts, no cloud.
-
-## Keyboard shortcuts
-
-| Keys | Where | What |
-| --- | --- | --- |
-| `F1`–`F8` | anywhere | Recall the first eight scenes (one press, crossfades) |
-| hold `D` | anywhere | Duck the whole mix while you speak (release to restore) |
-| `⌘K` / `Ctrl+K` | anywhere (even in a field) | Open the seeker |
-| `Esc` | seeker open | Close the seeker |
-| `Space` / `Enter` / `S` | tag triage | Listen toggle / save & next / skip |
-| soundboard & scene-pad hotkeys | anywhere | User bindings — they always beat the built-ins above |
-
-## External tools
-
-The app shells out to standalone prebuilt binaries (no native npm modules):
-
-- **Node.js** 22 LTS · **yt-dlp** (link resolution & metadata) · **ffmpeg/ffprobe**
-  (audio decode/normalize).
-
-In the packaged **AppImage** (and Flatpak) these are bundled — nothing to install. Running
-from source, put them on `PATH` (or set `QUESTSTREAM_YTDLP_PATH` / `QUESTSTREAM_FFMPEG_PATH`
-/ `QUESTSTREAM_FFPROBE_PATH`), or just drop them in the repo's `bin/` (see
-[PACKAGING.md](PACKAGING.md)). yt-dlp can also be updated in-app from ⚙ Settings.
-
-## Run from source (development)
-
-```bash
-npm install        # one time
-npm run dev        # development (hot reload)
-
-npm run build      # production bundle into ./out
-npm start          # preview the production build
-```
-
-> In a sandboxed container Electron needs `--no-sandbox`
-> (`npm run build && npx electron . --no-sandbox`). On a normal desktop
-> `npm run dev` works as-is.
-
-## Setting up the Discord bot (optional)
-
-1. [Discord Developer Portal](https://discord.com/developers/applications) →
-   **New Application** → **Bot** → **Reset Token** and copy it. Only the `Guilds`
-   and `GuildVoiceStates` intents are used (no privileged intents).
-2. Invite the bot with the **Connect** and **Speak** voice permissions
-   (OAuth2 → URL Generator → scope `bot`).
-3. Launch the app → **⚙ Settings**, paste the token, **Save & Connect**.
-4. Pick a server + voice channel in the top bar, **Join**, queue tracks, hit play.
+- **Bring your own audio**: local files (MP3, FLAC, OGG, WAV) and links from YouTube, SoundCloud,
+  Bandcamp and other sites that yt-dlp supports.
+- **Live mixer**: a music queue with crossfade, ambience layers that loop or play at random
+  times, and a soundboard with hotkeys.
+- **Scenes**: save music, ambience, volumes and sound pads together. Play a scene with
+  `F1`–`F8`, or preview it so that only you hear it.
+- **Discord**: stream the full mix into a voice channel through your own bot.
+- **Remote**: control playback from a phone or a Stream Deck on your network.
+- **Share packs**: export a scene or playlist as a `.questpack` file (names and links, no audio).
+- **Local-first**: your library, audio and token stay on your computer. No account, no cloud.
 
 ## Responsibility
 
@@ -121,7 +67,35 @@ affiliated with YouTube or Discord.
 
 QuestStream is free and every feature is unlocked — there’s no paid tier.
 
-## Architecture
+## For developers
+
+### External tools
+
+The app shells out to standalone prebuilt binaries (no native npm modules):
+
+- **Node.js** 22 LTS · **yt-dlp** (link resolution & metadata) · **ffmpeg/ffprobe**
+  (audio decode/normalize).
+
+In the packaged **AppImage** (and Flatpak) these are bundled — nothing to install. Running
+from source, put them on `PATH` (or set `QUESTSTREAM_YTDLP_PATH` / `QUESTSTREAM_FFMPEG_PATH`
+/ `QUESTSTREAM_FFPROBE_PATH`), or just drop them in the repo's `bin/` (see
+[PACKAGING.md](PACKAGING.md)). yt-dlp can also be updated in-app from ⚙ Settings.
+
+### Run from source (development)
+
+```bash
+npm install        # one time
+npm run dev        # development (hot reload)
+
+npm run build      # production bundle into ./out
+npm start          # preview the production build
+```
+
+> In a sandboxed container Electron needs `--no-sandbox`
+> (`npm run build && npx electron . --no-sandbox`). On a normal desktop
+> `npm run dev` works as-is.
+
+### Architecture
 
 ```
 src/
@@ -148,17 +122,16 @@ src/
   renderer/      React UI (Nord theme, dnd-kit drag-and-drop)
 ```
 
-### Why no SQLite / native modules
+#### Why no SQLite / native modules
 
 The build environment has no C compiler, so every native module is replaced by a
 pure-JS equivalent: a JSON library store instead of `better-sqlite3`, `opusscript`
 instead of `@discordjs/opus`, `libsodium-wrappers` for voice encryption. `yt-dlp`
 and `ffmpeg` are standalone prebuilt binaries.
 
-## Notes & caveats
+### Notes & caveats
 
 - Link playback depends on `yt-dlp` staying current; run `yt-dlp -U` (or re-download
   the binary) if a source stops resolving. Local files keep working offline.
 - The phone remote binds to your LAN and is gated by a private token in its pairing
   link — only share that link with people you trust on your network.
-# QuestStream
