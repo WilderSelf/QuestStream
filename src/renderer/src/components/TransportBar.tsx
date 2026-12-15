@@ -23,6 +23,10 @@ export function TransportBar(): JSX.Element {
   const monitorVolume = useStore((s) => s.monitorVolume)
   const setMonitorVolume = useStore((s) => s.setMonitorVolume)
 
+  const connected = useStore((s) => !!s.bot.activeChannelId)
+  const localPct = Math.round(monitorVolume * 100)
+  const discordPct = Math.round(player.volume * 100)
+
   const current = queue.find((q) => q.uid === currentUid)?.song
   const duration = current?.duration ?? player.durationSec ?? 0
   // Treat buffering as "active" so the control shows ⏸ (the subtext shows "Buffering…").
@@ -120,38 +124,51 @@ export function TransportBar(): JSX.Element {
         >
           <Icon name="mic" size={16} /> <span className="ctl-label">Duck</span>
         </button>
-        <button
-          className={`icon icon-text ${monitorEnabled ? 'toggled' : ''}`}
-          title={
-            monitorEnabled
-              ? 'Local output ON — you hear the mix on this machine (mute to avoid doubling when in the call)'
-              : 'Local output muted — audio only goes to Discord'
-          }
-          aria-label={monitorEnabled ? 'Local output: on' : 'Local output: muted'}
-          aria-pressed={monitorEnabled}
-          onClick={toggleMonitor}
+        <div className="vol-group" role="group" aria-label="Local output">
+          <button
+            className={`icon icon-text ${monitorEnabled ? 'toggled' : ''}`}
+            title={
+              monitorEnabled
+                ? 'Local output ON — you hear the mix on this machine (mute to avoid doubling when in the call)'
+                : 'Local output muted — audio only goes to Discord'
+            }
+            aria-label={monitorEnabled ? 'Local output: on' : 'Local output: muted'}
+            aria-pressed={monitorEnabled}
+            onClick={toggleMonitor}
+          >
+            <Icon name={monitorEnabled ? 'headphones' : 'volume-mute'} size={16} />
+          </button>
+          <span className="vol-label" title="What you hear on this machine">
+            Local
+          </span>
+          <VolumeSlider
+            ariaLabel="Local volume"
+            title={`Local volume: ${localPct}% — what you hear on this machine`}
+            value={monitorVolume}
+            onChange={setMonitorVolume}
+          />
+        </div>
+        <div
+          className={`vol-group ${connected ? '' : 'vol-group-off'}`}
+          role="group"
+          aria-label="Discord"
+          title={connected ? undefined : 'Not connected — join a voice channel to use this'}
         >
-          <Icon name={monitorEnabled ? 'headphones' : 'volume-mute'} size={16} />{' '}
-          <span className="ctl-label">Monitor</span>
-        </button>
-        <span className="vol-icon" title="Local monitor volume — what you hear on this machine" aria-hidden="true">
-          <Icon name="headphones" size={16} />
-        </span>
-        <VolumeSlider
-          ariaLabel="Local monitor volume"
-          title="Local monitor volume — what you hear on this machine"
-          value={monitorVolume}
-          onChange={setMonitorVolume}
-        />
-        <span className="vol-icon" title="Discord send volume — what remote players hear" aria-hidden="true">
-          <Icon name="volume" size={16} />
-        </span>
-        <VolumeSlider
-          ariaLabel="Discord send volume"
-          title="Discord send volume — what remote players hear"
-          value={player.volume}
-          onChange={setMasterVolume}
-        />
+          <span className="vol-icon" aria-hidden="true">
+            <Icon name="wifi" size={16} />
+          </span>
+          <span className="vol-label">Discord</span>
+          <VolumeSlider
+            ariaLabel="Discord volume"
+            title={
+              connected
+                ? `Discord volume: ${discordPct}% — what remote players hear`
+                : 'Not connected — join a voice channel to use this'
+            }
+            value={player.volume}
+            onChange={setMasterVolume}
+          />
+        </div>
       </div>
     </div>
   )

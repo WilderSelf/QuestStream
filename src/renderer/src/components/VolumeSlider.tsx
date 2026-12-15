@@ -28,6 +28,7 @@ export function VolumeSlider({
       step={step}
       value={value}
       aria-label={ariaLabel}
+      aria-valuetext={`${Math.round(value * 100)}%`}
       title={title}
       onChange={(e) => onChange(parseFloat(e.target.value))}
     />

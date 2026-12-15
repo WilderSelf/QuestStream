@@ -1794,6 +1794,20 @@ textarea {
   gap: var(--space-3);
   justify-content: flex-end;
 }
+.vol-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+.vol-group-off {
+  opacity: 0.5;
+}
+.vol-label {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
 .volume input[type='range'] {
   width: 96px;
   /* Monitor/send volume: amber control accent, matching the deck-row sliders. */
@@ -1830,13 +1844,21 @@ textarea {
   .ctl-label {
     display: none;
   }
+  /* The "Local" / "Discord" labels must stay visible here, so make room elsewhere:
+     narrower sliders and no decorative Discord icon. */
+  .volume input[type='range'] {
+    width: 64px;
+  }
+  .vol-group .vol-icon {
+    display: none;
+  }
 }
 @media (max-width: 720px) {
   .np-info .thumb {
     display: none;
   }
   .volume input[type='range'] {
-    width: 72px;
+    width: 64px;
   }
 }
 
