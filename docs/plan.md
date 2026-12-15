@@ -89,7 +89,14 @@ for each shot, the end card and an attribution file. If `demo-out/raw/discord.mp
 it uses a still with a caption in its place.
 Outputs in `demo-out/final/`: `reel.mp4` (1920×1080, sound), `reel-silent.mp4` (no sound),
 `scene-change.gif` (the F2 shot, 800 px wide), `ATTRIBUTION.txt`.
+Polish first (decided 2026-12-15): link-based soundboard pads start about 3 s after a press,
+because they stream. Do not retime sound in the edit. In setup, download the chains and scream
+clips once with the app's yt-dlp into `demo-out/media/`, and import them as audio files
+instead of links. Measure the key-press-to-sound delay of a file pad with the D2 audio
+capture. Also tag every clip in setup, so the sidebar shows no "to tag" warning, and remove
+the duplicate chains pad (the remote's global pad must not show twice on the desktop).
 Files:
+- scripts/demo/drive.mjs — file-based pads, tags, no duplicate pad.
 - scripts/demo/cut.mjs — the edit.
 - scripts/demo/captions.json — caption text and times.
 - package.json — add the `demo:cut` script.
@@ -97,9 +104,11 @@ Files:
 Acceptance:
 - All four outputs exist, and the reel is 1920×1080, 55–65 s, with sound — check: `ffprobe` on each — red on: a missing input clip.
 - Each caption is readable and inside the frame — check: extract one frame per caption and look at them — red on: text off the edge.
+- A file pad sounds within 300 ms of its key press — check: the delay measured from the audio capture, printed by the driver — red on: the pads still import as links.
 Validate: workflow.json
 Risk: low
-Escalate if: a caption needs a font that the system does not have.
+Size-exception: the pad and polish changes must land with the cut that shows them.
+Escalate if: a caption needs a font that the system does not have; a file pad still takes over 300 ms.
 Depends: D3, D4
 
 ## Status table
