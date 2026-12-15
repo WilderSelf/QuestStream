@@ -1,0 +1,180 @@
+// Record the demo with picture and sound. See scripts/demo/README.md.
+//
+// 1. Launch the built app in the demo profile and run the setup OFF camera (imports, scenes).
+// 2. Size the window to 1920x1080, start the audio capture, then start the page screencast.
+//    The screencast only starts here, so the video holds the shot script and nothing else.
+// 3. Play the probe click and the shots, stop both captures.
+// 4. Mux the JPEG frames (constant 30 fps) and the audio into demo-out/raw/desktop.mp4.
+//
+// Picture: Playwright's page.screencast (the app window only, never the desktop).
+// Sound: the PipeWire output monitor, through ffmpeg's pulse input.
+// `--mux-only` repeats step 4 on the files of the last take. `DEMO_AUDIO_DELAY_MS` delays the
+// audio on purpose, to prove the sync probe goes red.
+import { spawn, execFileSync } from 'node:child_process'
+import { mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import {
+  DEMO_OUT, launchDemoApp, acceptDisclaimer, importClips, buildScenes, probeBeep, playShots, makeLog
+} from './drive.mjs'
+
+export const RAW = resolve(DEMO_OUT, 'raw')
+const FRAMES = resolve(RAW, 'frames')
+const AUDIO = resolve(RAW, 'audio.mkv')
+export const TAKE = resolve(RAW, 'take.json')
+export const OUTPUT = resolve(RAW, 'desktop.mp4')
+const FPS = 30
+const WIDTH = 1920
+const HEIGHT = 1080
+// Fixed audio correction, in milliseconds. Positive moves the sound later, negative earlier.
+// Set from the sync probe if it reads a steady offset (README, "Sync"). The default -32 is the
+// mean of three takes on 2026-12-15 (+28.6, +24.3, +41.8 ms, sound late).
+export const AUDIO_SHIFT_MS = Number(process.env.DEMO_AUDIO_SHIFT_MS ?? -32)
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/** The monitor of the default output, for example `alsa_output.pci-....analog-stereo.monitor`. */
+function monitorSource() {
+  const sink = execFileSync('pactl', ['get-default-sink'], { encoding: 'utf8' }).trim()
+  if (!sink) throw new Error('pactl reports no default sink')
+  return `${sink}.monitor`
+}
+
+/** Start ffmpeg on the monitor. Pulse timestamps are wall-clock, and -copyts keeps them. */
+async function startAudio(log) {
+  const source = monitorSource()
+  log(`audio: capturing ${source}`)
+  const ff = spawn('ffmpeg', [
+    '-hide_banner', '-loglevel', 'info', '-y',
+    '-f', 'pulse', '-i', source,
+    '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', AUDIO
+  ], { stdio: ['pipe', 'ignore', 'pipe'] })
+  let err = ''
+  ff.stderr.on('data', (d) => { err += d })
+  // Wait until ffmpeg writes its first output, so the capture runs before the first shot.
+  for (let i = 0; i < 100 && !/size=|time=/.test(err); i += 1) await sleep(50)
+  if (!/size=|time=/.test(err)) throw new Error(`audio capture did not start:\n${err}`)
+  return {
+    stop: () =>
+      new Promise((res) => {
+        ff.on('close', res)
+        ff.stdin.write('q')
+      })
+  }
+}
+
+/** Start the screencast. Saves each JPEG frame with its arrival time in epoch milliseconds. */
+async function startVideo(page) {
+  rmSync(FRAMES, { recursive: true, force: true })
+  mkdirSync(FRAMES, { recursive: true })
+  const times = []
+  let n = 0
+  const sc = await page.screencast.start({
+    size: { width: WIDTH, height: HEIGHT },
+    quality: 95,
+    onFrame: ({ data, timestamp }) => {
+      const name = `f${String(n).padStart(6, '0')}.jpg`
+      n += 1
+      writeFileSync(resolve(FRAMES, name), data)
+      times.push({ name, t: timestamp })
+    }
+  })
+  return { times, stop: () => page.screencast.stop().then(() => sc) }
+}
+
+const probeJson = (file, args) =>
+  JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-of', 'json', ...args, file], { encoding: 'utf8' }))
+
+/** Join frames and audio. Frames become a constant-rate video. Audio is aligned by wall-clock. */
+export function mux(take) {
+  const frames = take.frames
+  // Concat list: each frame lasts until the next one. The last frame lasts to the stop time.
+  const lines = ['ffconcat version 1.0']
+  frames.forEach((f, i) => {
+    const next = i + 1 < frames.length ? frames[i + 1].t : take.videoStopMs
+    const dur = Math.max(0.001, (next - f.t) / 1000)
+    lines.push(`file frames/${f.name}`, `duration ${dur.toFixed(4)}`)
+  })
+  lines.push(`file frames/${frames.at(-1).name}`)
+  const list = resolve(RAW, 'frames.txt')
+  writeFileSync(list, lines.join('\n') + '\n')
+
+  // Audio time zero is the first video frame. The audio file keeps wall-clock stamps.
+  const first = probeJson(AUDIO, ['-show_entries', 'stream=start_time'])
+  const audioStartMs = Number(first.streams[0].start_time) * 1000
+  const shiftMs = frames[0].t - audioStartMs - AUDIO_SHIFT_MS - Number(process.env.DEMO_AUDIO_DELAY_MS ?? 0)
+  const durS = (take.videoStopMs - frames[0].t) / 1000
+  // atrim drops the audio before the first frame. adelay pads when the audio starts late.
+  const afilter = shiftMs >= 0
+    ? `atrim=start=${(shiftMs / 1000).toFixed(4)},asetpts=PTS-STARTPTS,apad`
+    : `adelay=${Math.round(-shiftMs)}:all=1,apad`
+  execFileSync('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-f', 'concat', '-safe', '0', '-i', list,
+    '-i', AUDIO,
+    '-filter_complex',
+    `[0:v]fps=${FPS},scale=${WIDTH}:${HEIGHT},format=yuv420p[v];[1:a]${afilter}[a]`,
+    '-map', '[v]', '-map', '[a]', '-t', durS.toFixed(3),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-r', String(FPS), '-fps_mode', 'cfr',
+    '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', OUTPUT
+  ], { stdio: 'inherit' })
+  return { audioStartMs, videoStartMs: frames[0].t, shiftMs }
+}
+
+async function main() {
+  const log = makeLog()
+  mkdirSync(RAW, { recursive: true })
+  let app
+  try {
+    log('launch: starting the built app in demo-out/profile')
+    const started = await launchDemoApp()
+    app = started.app
+    const { page } = started
+
+    // ---- off camera
+    await acceptDisclaimer(page, log)
+    // The compositor caps the real window height (1000 px here), so set the page viewport.
+    // The screencast then captures exactly 1920x1080 of the app, whatever the window size.
+    await page.setViewportSize({ width: WIDTH, height: HEIGHT })
+    await sleep(1000)
+    const vp = await page.evaluate(() => [innerWidth, innerHeight])
+    log(`setup: window content ${vp[0]}x${vp[1]}`)
+    if (vp[0] !== WIDTH || vp[1] !== HEIGHT) throw new Error(`window is ${vp}, wanted ${WIDTH}x${HEIGHT}`)
+    await importClips({ page, log })
+    await buildScenes({ page, log })
+
+    // ---- on camera
+    const audio = await startAudio(log)
+    const video = await startVideo(page)
+    await sleep(1000) // quiet lead-in: the probe needs silence before the beep
+    log('record: on camera')
+    const beepMs = await probeBeep({ page, log })
+    await sleep(1500) // D5 cuts this lead-in (about 2.5 s) off the front of the take
+    await playShots({ page, log })
+    const videoStopMs = Date.now()
+    await video.stop()
+    await audio.stop()
+    log('record: stopped')
+
+    // Frame timestamps are epoch milliseconds, the same clock as Date.now() and the audio.
+    const take = { beepMs, videoStopMs, frames: video.times }
+    writeFileSync(TAKE, JSON.stringify(take, null, 1))
+    return take
+  } finally {
+    await app?.close().catch(() => {})
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === new URL(import.meta.url).pathname) {
+  try {
+    if (process.argv.includes('--mux-only')) {
+      const take = JSON.parse(readFileSync(TAKE, 'utf8'))
+      console.log(mux(take))
+    } else {
+      const take = await main()
+      console.log(mux(take))
+    }
+  } catch (err) {
+    console.error('[record] FAILED:', err)
+    process.exitCode = 1
+  }
+}

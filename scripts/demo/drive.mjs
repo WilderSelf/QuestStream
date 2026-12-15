@@ -18,14 +18,14 @@ const XDG_HOME = resolve(DEMO_OUT, 'xdg-config')
 // Every fixed wait of the shot script, in milliseconds. Tune the timing here.
 export const WAITS = {
   settle: 1500, // after any window or page change
-  hookHold: 6000, // shot 1: tavern music plays, nothing else moves
+  hookHold: 10000, // shot 1: tavern music plays, nothing else moves
   pasteTyped: 1200, // shot 2: link visible in the box before Import
-  pasteResult: 4000, // shot 2: import row visible after Import
+  pasteResult: 5000, // shot 2: import row visible after Import
   faderStep: 250, // shot 3: pause between fader steps
-  afterFaders: 2000, // shot 3: hold on the finished mix
-  afterHotkey: 2500, // shot 4: let each sound ring out
-  sceneChange: 9000, // shot 5: tavern fades into the dungeon
-  endHold: 3000 // end of the take
+  afterFaders: 3000, // shot 3: hold on the finished mix
+  afterHotkey: 3500, // shot 4: let each sound ring out
+  sceneChange: 14000, // shot 5: tavern fades into the dungeon
+  endHold: 4000 // end of the take
 }
 
 // The five CC BY clips (docs/guide/README.md, screenshot credits). `match` finds the
@@ -185,10 +185,56 @@ async function slide(slider, to, steps = 6) {
   }
 }
 
+/**
+ * Wait until the player sounds: the transport label changes from "Buffering…" to "Streaming to
+ * voice". The first play of a track buffers for several seconds.
+ */
+export async function waitForMusic(page) {
+  await page.waitForFunction(
+    () => document.querySelector('.np-info .a')?.textContent?.includes('Streaming to voice'),
+    null,
+    { polling: 100, timeout: 60_000 }
+  )
+}
+
+/**
+ * Sync probe. In the same task the page shows a white frame and plays a 1 kHz beep for 100 ms.
+ * The beep goes through the Web Audio output, like the app sound, so the capture records it.
+ * `sync-probe.mjs` finds the first white frame and the beep in the muxed file and compares them.
+ * The app's own sounds are not usable for this: a hotkey sound starts about 3 s after the key
+ * press, and the delay changes from run to run. Logs the wall-clock time of the probe.
+ */
+export async function probeBeep({ page, log }) {
+  const t = await page.evaluate(async () => {
+    const ctx = new AudioContext()
+    await ctx.resume()
+    const flash = document.createElement('div')
+    flash.style.cssText = 'position:fixed;inset:0;background:#fff;z-index:2147483647'
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.frequency.value = 1000
+    gain.gain.value = 0.3
+    osc.connect(gain).connect(ctx.destination)
+    const now = Date.now()
+    document.body.append(flash)
+    osc.start()
+    osc.stop(ctx.currentTime + 0.1)
+    setTimeout(() => {
+      flash.remove()
+      void ctx.close()
+    }, 250)
+    return now
+  })
+  log(`PROBE_BEEP ${t}`)
+  return t
+}
+
 /** The shot script. Needs the library and both scenes from setup. */
 export async function playShots({ page, log }) {
   await step(log, 'shot 1: hook — press F1, tavern music plays', 0)
   await page.keyboard.press('F1')
+  // The sound starts several seconds after the key press, because the track buffers first.
+  await waitForMusic(page)
   await step(log, 'shot 1: hold', WAITS.hookHold)
 
   // Shot 2 re-pastes the Wilhelm scream link. The library already has it, so the row ends on
@@ -215,7 +261,9 @@ export async function playShots({ page, log }) {
   await page.evaluate(() => document.activeElement?.blur())
   await step(log, 'shot 3: hold', WAITS.afterFaders)
 
+  // One-shots stream from the source on each press, so the sound starts about 3 s later.
   await step(log, 'shot 4: soundboard hotkey 1 (rattling chains)', 0)
+  log(`PROBE_CLICK ${Date.now()}`)
   await page.keyboard.press('1')
   await sleep(WAITS.afterHotkey)
   await step(log, 'shot 4: soundboard hotkey 2 (Wilhelm scream)', 0)

@@ -26,7 +26,8 @@
     "pack:win": "npm run build && electron-builder --win nsis",
     "pack:flatpak": "npm run build && electron-builder --linux flatpak",
     "release": "bash scripts/release.sh",
-    "demo:drive": "node scripts/demo/drive.mjs"
+    "demo:drive": "node scripts/demo/drive.mjs",
+    "demo:record": "node scripts/demo/record.mjs"
   },
   "dependencies": {
     "@discordjs/voice": "^0.19.2",

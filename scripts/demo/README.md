@@ -32,8 +32,50 @@ happen in setup, off camera.
 
 ## Reuse
 `drive.mjs` exports `launchDemoApp(options)`, `acceptDisclaimer`, `importClips`, `buildScenes`,
-`playShots` and `runDemo({ app, page, log })`. A recorder can pass `recordVideo` in the launch
-options, run setup first and call `playShots` on camera.
+`probeBeep`, `playShots` and `runDemo({ app, page, log })`. `record.mjs` runs the setup
+functions off camera and `playShots` on camera.
+
+## Record with sound
+`npm run demo:record` runs the driver and writes `demo-out/raw/desktop.mp4`. It needs the same
+things as the driver, plus `ffmpeg`, `ffprobe` and `pactl` on the PATH and PipeWire or PulseAudio.
+
+1. Run `npm run build`.
+2. Silence every other app. The audio capture records the whole default output
+   (`pactl get-default-sink` plus `.monitor`), so a chat ping ends up in the reel.
+3. Run `npm run demo:record` with the sandbox off. It takes about 1.5 minutes.
+4. Check the result: `ffprobe demo-out/raw/desktop.mp4` shows one 1920x1080 h264 stream at
+   30 fps and one aac stream, 55 to 75 s long.
+5. Check the sync: `node scripts/demo/sync-probe.mjs`. It exits 0 when the offset is 40 ms or less.
+
+### How the setup stays off camera
+One launch does everything. Imports and scene building run first, with no capture. Then the
+recorder starts the audio capture and the page screencast (`page.screencast.start`). The video
+holds the shot script only. `recordVideo` on `_electron.launch` is not used. It needs a
+Playwright ffmpeg build that `playwright-core` does not download.
+
+### What it captures
+- Picture: only the app page. The screencast gives JPEG frames with wall-clock times. The
+  recorder joins them into a constant 30 fps video. It never records the desktop.
+- Window size: the compositor caps the real window height (1000 px here), so the recorder sets
+  the page viewport to 1920x1080 with `page.setViewportSize`. The picture is exactly 1080p.
+- Sound: ffmpeg records the output monitor with wall-clock stamps. The mux cuts the audio so
+  that its time zero is the first video frame.
+
+### Sync
+The take starts with a 1 s quiet lead-in, then a probe: one white frame and a 100 ms beep
+(`probeBeep` in `drive.mjs`). `sync-probe.mjs` finds the first white frame (`signalstats`) and
+the beep (`silencedetect`, -60 dB) in the muxed file and prints the offset. Measured on this
+machine: +28.6 ms, inside one frame (33 ms). The mux needs no correction. `DEMO_AUDIO_SHIFT_MS`
+adds one, in milliseconds (negative moves the sound earlier).
+To see the probe fail, run `DEMO_AUDIO_DELAY_MS=200 node scripts/demo/record.mjs --mux-only`
+and then the probe. It reads +230 ms and exits 1. `--mux-only` joins the last take again.
+D5 cuts the first 2.5 s (the probe lead-in) off the front of the take.
+
+The probe does not use an app sound on purpose. The app starts a track or a soundboard sound
+several seconds after the key press (it streams the source), and the delay changes between
+runs. Hotkey 1 and 2 do produce sound, about 3 s after the key press. The shot script waits
+long enough that each sound rings out on camera.
 
 ## Output
-Everything goes under `demo-out/`, which git ignores.
+Everything goes under `demo-out/`, which git ignores. Raw takes are in `demo-out/raw/`
+(`desktop.mp4`, `take.json`, and the work files `audio.mkv`, `frames/`).
