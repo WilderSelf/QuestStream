@@ -25,11 +25,8 @@ files:
 
 # Bundle the external tools INSIDE the Flatpak so nothing depends on the host.
 # At runtime these land in process.resourcesPath/bin (see src/main/bot/binaries.ts).
+# The per-platform bin/ entries live under `linux:` and `win:` below.
 extraResources:
-  - from: bin
-    to: bin
-    filter:
-      - '**/*'
   # Bundled so the app can copy it into ~/.local/share/icons when the user adds a menu
   # entry (see src/main/desktop.ts).
   - from: build/icon.png
@@ -41,6 +38,32 @@ linux:
   description: Bring-your-own-audio mixer for tabletop GMs — local files & links, ambience, scenes, Discord
   target:
     - AppImage
+  extraResources:
+    - from: bin
+      to: bin
+      filter:
+        - '**/*'
+        - '!**/*.exe'
+        - '!**/*.dll'
+
+# Windows: x64 NSIS installer. Unsigned (SmartScreen shows "unknown publisher").
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+  extraResources:
+    - from: bin
+      to: bin
+      filter:
+        - '*.exe'
+        - '*.dll'
+
+nsis:
+  artifactName: ${productName}-${version}-Setup.${ext}
+  oneClick: false
+  allowToChangeInstallationDirectory: true
 
 appImage:
   artifactName: ${productName}-${version}-${arch}.AppImage

@@ -23,6 +23,7 @@
     "pack:icon": "node scripts/gen-icon.mjs",
     "pack:binaries": "bash scripts/fetch-binaries.sh",
     "pack:appimage": "npm run build && electron-builder --linux AppImage",
+    "pack:win": "npm run build && electron-builder --win nsis",
     "pack:flatpak": "npm run build && electron-builder --linux flatpak",
     "release": "bash scripts/release.sh"
   },
