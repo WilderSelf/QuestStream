@@ -6,7 +6,7 @@
 // stage. The same run is recorded from the default sink monitor. The script prints the median of
 // each stage, counted from the key press, and the median from the capture.
 // With --load the run first plays music and two ambience layers and presses key 1 every 300 ms for 60 s,
-// and prints the underruns and overflows of the speaker ring and the mixer pull gaps (exit 1 above 30 ms). Then it stops the sounds and measures as above.
+// and prints the underruns and overflows of the speaker ring, the settled ring fill (exit 1 if it is over the start buffer by more than 20 ms) and the mixer pull gaps (exit 1 above 30 ms). Then it stops the sounds and measures as above.
 // See scripts/demo/README.md. Exit code 0 when the speaker time (last stage plus output latency) and the capture agree within 40 ms.
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
@@ -28,6 +28,8 @@ const PAD_FILE = resolve(MEDIA, 'latency-probe-pad.mp3')
 const LOAD = process.argv.includes('--load')
 const LOAD_MS = 60_000
 const LOAD_PRESS_MS = 300
+const START_MS = 40 // the monitor's start buffer in src/renderer/src/pcm-player.ts
+const FILL_MARGIN_MS = 20 // the trim (unit P2c) holds the settled ring fill within this much of the start buffer
 const LOAD_FILES = [
   { name: 'load-music.mp3', kind: 'track', src: 'sine=f=220:d=150,volume=0.3[a];sine=f=330:d=150,volume=0.2[b];[a][b]amix=inputs=2' },
   { name: 'load-amb1.mp3', kind: 'ambience', src: 'anoisesrc=d=150:c=pink:a=0.2,lowpass=f=1200' },
@@ -110,6 +112,8 @@ async function runLoad(app, page, log) {
   console.log(`\nLoad: ${presses} presses in ${LOAD_MS / 1000} s, music + 2 ambience layers`)
   const maxGap = await gapReport(app, 'Load')
   console.log(`load underruns ${under} overflows ${over} ring fill ms min ${Math.min(...fills)} median ${median(fills)} max ${Math.max(...fills)}`)
+  const settled = median(fills.slice(-10))
+  console.log(`settled ring fill (median of the last 10 s of load): ${settled} ms, start buffer ${START_MS} ms, ${end.trims ?? 0} trims (limit ${START_MS + FILL_MARGIN_MS} ms): ${settled <= START_MS + FILL_MARGIN_MS ? 'OK' : 'FAIL'}`)
   if (when.length) console.log(`underrun seen at ${when.join(', ')} s into the load`)
   await page.evaluate(async () => {
     await window.api.player.stop()
@@ -117,7 +121,7 @@ async function runLoad(app, page, log) {
     await window.api.ambience.stop('load2')
   })
   await sleep(4000)
-  if (under > 0 || maxGap > GAP_LIMIT_MS) process.exitCode = 1
+  if (under > 0 || maxGap > GAP_LIMIT_MS || settled > START_MS + FILL_MARGIN_MS) process.exitCode = 1
 }
 
 function monitorSource() {
@@ -250,6 +254,8 @@ async function main() {
       prev = m
     }
     const capM = median(capture)
+    const ring = await ringStats(page)
+    if (ring && !LOAD) console.log(`ring fill at the end of the run: ${ring.fillMs} ms, ${ring.trims ?? 0} trims, ${ring.underruns} underruns`)
     console.log('\nPad latency, key press to stage (median of 10 presses, ms)')
     console.log('stage      from press   step    min    max')
     for (const [s, m, step, lo, hi] of rows) {

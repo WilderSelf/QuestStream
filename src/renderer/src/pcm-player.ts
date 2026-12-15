@@ -24,6 +24,11 @@ import { probeMark, probeOn } from '@shared/latency'
  */
 const DEFAULT_START_MS = 250
 const START_MS: Record<string, number> = { monitor: 40 }
+/**
+ * Players that trim the ring back to the start buffer (unit P2c). The start-up burst leaves a fill of
+ * 33-95 ms against the 40 ms target, and that spread is the run-to-run latency. The preview keeps its fill.
+ */
+const TRIM_LABELS = new Set(['monitor'])
 
 /** Interleaved stereo sample count for a start buffer of `ms` at 48 kHz. */
 export function primeSamples(ms: number): number {
@@ -42,6 +47,16 @@ class PCMRing extends AudioWorkletProcessor {
     this._count = 0                             // interleaved samples queued
     this._prime = Math.floor((ms / 1000) * 48000) * 2 // start after startMs buffered (also after an underrun)
     this._primed = false
+    // Trim (unit P2c): over each 500 ms window (188 blocks) track the lowest fill. The fill rises by one 20 ms frame
+    // when a message arrives, so the lowest fill is about one frame under the fill a listener hears. If the lowest
+    // fill is over the target by more than 10 ms (960 samples), jump the read point ahead by the excess, so the lowest fill falls to the target.
+    // The old read point fades out over 5 ms (240 frames), so the cut makes no click and cannot cause an underrun.
+    this._trim = !!(options && options.processorOptions && options.processorOptions.trim)
+    this._minCount = Infinity
+    this._win = 0
+    this._ro = 0                                // old read index, kept during a fade
+    this._fade = 0                              // frames of fade left
+    this._trims = 0
     this._underruns = 0
     this._overflows = 0
     this._proc = 0
@@ -67,7 +82,7 @@ class PCMRing extends AudioWorkletProcessor {
     const frames = ch0.length
     if (++this._proc >= 375) {
       this._proc = 0
-      this.port.postMessage({ stats: { fillMs: Math.round((this._count / 2 / 48000) * 1000), underruns: this._underruns, overflows: this._overflows } })
+      this.port.postMessage({ stats: { fillMs: Math.round((this._count / 2 / 48000) * 1000), trims: this._trims, underruns: this._underruns, overflows: this._overflows } })
     }
     if (!this._primed) {
       if (this._count < this._prime) { ch0.fill(0); ch1.fill(0); return true }
@@ -82,15 +97,41 @@ class PCMRing extends AudioWorkletProcessor {
       }
     }
     const cap = this._cap, buf = this._buf
+    if (this._trim) {
+      if (this._count < this._minCount) this._minCount = this._count
+      if (++this._win >= 188) {
+        const extra = this._minCount - this._prime
+        if (extra > 960 && this._fade === 0) {
+          this._ro = this._r
+          this._r = (this._r + extra) % cap
+          this._count -= extra
+          this._fade = 240
+          this._trims++
+        }
+        this._win = 0
+        this._minCount = Infinity
+      }
+    }
     for (let i = 0; i < frames; i++) {
       if (this._count < 2) {                    // underrun → silence, re-prime
         for (; i < frames; i++) { ch0[i] = 0; ch1[i] = 0 }
         this._underruns++
         this._primed = false
+        this._fade = 0
+        this._minCount = Infinity
+        this._win = 0
         return true
       }
-      ch0[i] = buf[this._r]; if (++this._r === cap) this._r = 0
-      ch1[i] = buf[this._r]; if (++this._r === cap) this._r = 0
+      let l = buf[this._r], r = buf[this._r + 1]
+      if (this._fade > 0) {
+        const t = 1 - this._fade / 240
+        l = buf[this._ro] * (1 - t) + l * t
+        r = buf[this._ro + 1] * (1 - t) + r * t
+        this._ro += 2; if (this._ro === cap) this._ro = 0
+        this._fade--
+      }
+      ch0[i] = l; ch1[i] = r
+      this._r += 2; if (this._r === cap) this._r = 0
       this._count -= 2
     }
     return true
@@ -147,7 +188,7 @@ export class PcmPlayer {
 
       const node = new AudioWorkletNode(ctx, 'pcm-ring', {
         outputChannelCount: [2],
-        processorOptions: { startMs: START_MS[this.label] ?? DEFAULT_START_MS }
+        processorOptions: { startMs: START_MS[this.label] ?? DEFAULT_START_MS, trim: TRIM_LABELS.has(this.label) }
       })
       // Master volume for local output lives here: the worklet stays a 1:1 copy, and a
       // GainNode scales the whole mix before the speakers. (The Discord path applies the
