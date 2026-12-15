@@ -19,6 +19,7 @@ import type {
   ItemKind,
   ToolStatus,
   ToolUpdateResult,
+  YtDlpStatus,
   CookiesStatus,
   CookiesMode,
   CookieBrowser,
@@ -72,6 +73,13 @@ export const IPC = {
   // external tools (yt-dlp / ffmpeg / ffprobe)
   toolsGetStatus: 'tools:getStatus',
   toolsUpdateYtdlp: 'tools:updateYtdlp',
+
+  // yt-dlp self-update check
+  ytdlpGet: 'ytdlp:get', // last cached status
+  ytdlpCheck: 'ytdlp:check', // manual "check now"
+  ytdlpSetAuto: 'ytdlp:setAuto', // true = silent updates, false = ask each time
+  ytdlpDismiss: 'ytdlp:dismiss', // hide the prompt until next launch
+  ytdlpStatus: 'ytdlp:status', // main -> renderer event
 
   // YouTube cookies (bypass "confirm you're not a bot")
   cookiesGet: 'cookies:get',
@@ -161,7 +169,8 @@ export const EVENT_CHANNELS: readonly string[] = [
   IPC.previewStatus,
   IPC.remoteCommand,
   IPC.notice,
-  IPC.updateStatus
+  IPC.updateStatus,
+  IPC.ytdlpStatus
 ]
 
 /**
@@ -212,6 +221,13 @@ export interface RendererApi {
   tools: {
     getStatus(): Promise<ToolStatus[]>
     updateYtdlp(): Promise<ToolUpdateResult>
+  }
+  ytdlp: {
+    get(): Promise<YtDlpStatus>
+    check(): Promise<YtDlpStatus>
+    setAutoUpdate(on: boolean): Promise<YtDlpStatus>
+    dismiss(): Promise<YtDlpStatus>
+    onStatus(cb: (s: YtDlpStatus) => void): () => void
   }
   cookies: {
     get(): Promise<CookiesStatus>

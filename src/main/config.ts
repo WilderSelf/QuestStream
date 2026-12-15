@@ -12,6 +12,7 @@ interface ConfigShape {
   remoteTokenEnc?: string // base64 of an OS-encrypted bearer token
   cookiesMode?: 'none' | 'file' | 'browser' // yt-dlp cookie source
   cookiesBrowser?: string // browser name when cookiesMode === 'browser'
+  ytdlpAutoUpdate?: boolean // undefined = never asked, true = update silently, false = ask each time
 }
 
 const DEFAULT_REMOTE_PORT = 3333
@@ -29,6 +30,7 @@ export class Config {
   private remoteToken_ = ''
   private cookiesMode_: 'none' | 'file' | 'browser' = 'none'
   private cookiesBrowser_ = ''
+  private ytdlpAutoUpdate_: boolean | undefined = undefined
 
   constructor(private readonly path: string) {
     const data = this.load()
@@ -38,6 +40,7 @@ export class Config {
     this.remoteToken_ = data.remoteToken
     this.cookiesMode_ = data.cookiesMode
     this.cookiesBrowser_ = data.cookiesBrowser
+    this.ytdlpAutoUpdate_ = data.ytdlpAutoUpdate
     // Migrate any plaintext credential to encrypted form on startup.
     if (data.legacyPlaintext && safeStorage.isEncryptionAvailable()) this.save()
   }
@@ -60,6 +63,7 @@ export class Config {
     remoteToken: string
     cookiesMode: 'none' | 'file' | 'browser'
     cookiesBrowser: string
+    ytdlpAutoUpdate: boolean | undefined
     legacyPlaintext: boolean
   } {
     try {
@@ -76,6 +80,7 @@ export class Config {
           remoteToken: rt.value,
           cookiesMode: mode,
           cookiesBrowser: typeof data.cookiesBrowser === 'string' ? data.cookiesBrowser : '',
+          ytdlpAutoUpdate: typeof data.ytdlpAutoUpdate === 'boolean' ? data.ytdlpAutoUpdate : undefined,
           legacyPlaintext: tk.legacy || rt.legacy
         }
       }
@@ -89,6 +94,7 @@ export class Config {
       remoteToken: '',
       cookiesMode: 'none',
       cookiesBrowser: '',
+      ytdlpAutoUpdate: undefined,
       legacyPlaintext: false
     }
   }
@@ -98,7 +104,8 @@ export class Config {
       remoteEnabled: this.remoteEnabled_,
       remotePort: this.remotePort_,
       cookiesMode: this.cookiesMode_,
-      cookiesBrowser: this.cookiesBrowser_ || undefined
+      cookiesBrowser: this.cookiesBrowser_ || undefined,
+      ytdlpAutoUpdate: this.ytdlpAutoUpdate_
     }
     const canEncrypt = safeStorage.isEncryptionAvailable()
     if (!canEncrypt && (this.token_ || this.remoteToken_)) {
@@ -142,6 +149,15 @@ export class Config {
       this.save()
     }
     return this.remoteToken_
+  }
+
+  /** yt-dlp update mode: undefined = never asked, true = silent, false = ask each time. */
+  get ytdlpAutoUpdate(): boolean | undefined {
+    return this.ytdlpAutoUpdate_
+  }
+  set ytdlpAutoUpdate(on: boolean | undefined) {
+    this.ytdlpAutoUpdate_ = on
+    this.save()
   }
 
   get cookiesMode(): 'none' | 'file' | 'browser' {

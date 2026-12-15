@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { isAbsolute } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { ytDlp, cookieArgs, FFMPEG, YT_CLIENT_ARGS, SPAWN_ENV } from './binaries'
+import { trackYtDlpChild } from './updater'
 import { buildAfChain } from './effects'
 import { clamp01 } from '../../shared/num'
 import type { Song } from '../../shared/types'
@@ -186,6 +187,7 @@ export class MixerInput {
         { windowsHide: true, env: SPAWN_ENV }
       )
     }
+    if (ytdlp) trackYtDlpChild(ytdlp)
     const ffArgs = [
       '-i', isLocal ? this.song.url : 'pipe:0',
       ...(seekSec > 0 ? ['-ss', String(seekSec)] : []),

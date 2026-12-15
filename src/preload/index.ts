@@ -52,6 +52,13 @@ const api: RendererApi = {
     getStatus: () => ipcRenderer.invoke(IPC.toolsGetStatus),
     updateYtdlp: () => ipcRenderer.invoke(IPC.toolsUpdateYtdlp)
   },
+  ytdlp: {
+    get: () => ipcRenderer.invoke(IPC.ytdlpGet),
+    check: () => ipcRenderer.invoke(IPC.ytdlpCheck),
+    setAutoUpdate: (on) => ipcRenderer.invoke(IPC.ytdlpSetAuto, on),
+    dismiss: () => ipcRenderer.invoke(IPC.ytdlpDismiss),
+    onStatus: (cb) => subscribe(IPC.ytdlpStatus, cb)
+  },
   cookies: {
     get: () => ipcRenderer.invoke(IPC.cookiesGet),
     setMode: (mode, browser) => ipcRenderer.invoke(IPC.cookiesSetMode, mode, browser),
