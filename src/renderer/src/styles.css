@@ -2029,6 +2029,38 @@ textarea {
 .alert-action:hover {
   filter: brightness(1.1);
 }
+/* Calm tone for news that is not an error (e.g. "a newer yt-dlp is available"). */
+.alert-banner.info {
+  background: var(--live-tint);
+  border-bottom-color: var(--live);
+}
+.alert-banner.info .alert-icon {
+  color: var(--live);
+}
+.alert-banner.info .alert-action {
+  background: var(--live);
+}
+.alert-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.alert-secondary {
+  flex-shrink: 0;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  cursor: pointer;
+  font-size: var(--text-sm);
+  padding: 3px 10px;
+}
+.alert-secondary:hover {
+  background: var(--hover);
+}
 .alert-close {
   flex-shrink: 0;
   background: none;

@@ -102,17 +102,32 @@ const TOOL_SOURCE_LABEL: Record<ToolStatus['source'], string> = {
 
 function ToolsSettings(): JSX.Element {
   const [status, setStatus] = useState<ToolStatus[] | null>(null)
+  const [result, setResult] = useState<string | null>(null)
   const updateYtdlp = useStore((s) => s.updateYtdlp)
   const updating = useStore((s) => s.updatingYtdlp)
+  const yt = useStore((s) => s.ytdlpStatus)
+  const checkYtdlp = useStore((s) => s.checkYtdlp)
+  const setAuto = useStore((s) => s.setYtdlpAutoUpdate)
 
   const refresh = (): void => void window.api.tools.getStatus().then(setStatus)
   useEffect(() => {
     refresh()
   }, [])
-  // Re-read status when an update finishes (so the source flips to "updated copy").
+  // Re-read the tool list whenever an update finishes, from any path (button, banner,
+  // or a silent update), so the source flips to "updated copy".
   useEffect(() => {
-    if (!updating) refresh()
-  }, [updating])
+    if (yt.phase !== 'updating') refresh()
+  }, [yt.phase])
+
+  async function checkNow(): Promise<void> {
+    setResult('Checking…')
+    await checkYtdlp()
+    const st = useStore.getState().ytdlpStatus
+    if (st.phase === 'error') setResult(st.error ?? 'Could not check for updates')
+    else if (st.phase === 'available' || st.phase === 'updating')
+      setResult(`${st.latest ?? 'A newer version'} is available`)
+    else setResult(`Up to date (${st.current ?? st.latest ?? 'unknown'})`)
+  }
 
   return (
     <div className="field">
@@ -125,15 +140,36 @@ function ToolsSettings(): JSX.Element {
       <ul className="tool-list">
         {status?.map((t) => (
           <li key={t.name} className={t.found ? '' : 'missing'}>
-            <span className="tool-name">{t.name}</span>
+            <span className="tool-name">
+              {t.name}
+              {t.name === 'yt-dlp' && yt.current ? ` ${yt.current}` : ''}
+            </span>
             <span className="tool-source">{t.found ? TOOL_SOURCE_LABEL[t.source] : 'not found'}</span>
             <span className={`tool-dot ${t.found ? 'ok' : 'bad'}`} aria-hidden="true" />
           </li>
         ))}
       </ul>
-      <button disabled={updating} onClick={() => void updateYtdlp()}>
-        {updating ? 'Updating yt-dlp…' : 'Update yt-dlp'}
-      </button>
+      <label className="alert-check" style={{ margin: '6px 0' }}>
+        <input
+          type="checkbox"
+          checked={yt.autoUpdate === true}
+          onChange={(e) => void setAuto(e.target.checked)}
+        />
+        Update yt-dlp automatically
+      </label>
+      <div className="cookies-row">
+        <button disabled={updating} onClick={() => void updateYtdlp()}>
+          {updating ? 'Updating yt-dlp…' : 'Update yt-dlp'}
+        </button>
+        <button disabled={updating || yt.phase === 'checking'} onClick={() => void checkNow()}>
+          Check now
+        </button>
+        {result && (
+          <span className="muted small" style={{ padding: 0 }} role="status">
+            {result}
+          </span>
+        )}
+      </div>
     </div>
   )
 }
@@ -521,6 +557,8 @@ export function SettingsModal(): JSX.Element | null {
             {bot.state === 'ready' && (
               <p style={{ color: 'var(--ok)' }}>✓ Connected as {bot.username}</p>
             )}
+            <hr className="modal-sep" />
+            <ToolsSettings />
             <DesktopIntegrationSettings />
           </>
         )}
@@ -528,11 +566,7 @@ export function SettingsModal(): JSX.Element | null {
         {tab === 'audio' && <OutputDeviceSettings />}
         {tab === 'remote' && <RemoteSettings />}
         {tab === 'advanced' && (
-          <>
-            <ToolsSettings />
-            <hr className="modal-sep" />
-            <CookiesSettings />
-          </>
+          <CookiesSettings />
         )}
       </div>
 

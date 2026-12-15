@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+import { firstTimeAutoChoice } from '@shared/ytdlp-prompt'
 import { useStore } from '../store'
 import { Icon } from './Icon'
 
@@ -6,6 +8,10 @@ interface Alert {
   text: string
   dismiss: () => void
   action?: { label: string; run: () => void; busy?: boolean }
+  secondary?: { label: string; run: () => void }
+  extra?: JSX.Element
+  /** 'info' for news that is not an error (blue, polite). Default: error (red, assertive). */
+  tone?: 'info'
 }
 
 /**
@@ -28,6 +34,24 @@ export function AlertBanner(): JSX.Element | null {
   const suggestYtdlpUpdate = useStore((s) => s.suggestYtdlpUpdate)
   const dismissYtdlpSuggestion = useStore((s) => s.dismissYtdlpSuggestion)
 
+  const ytdlp = useStore((s) => s.ytdlpStatus)
+  const setYtdlpAutoUpdate = useStore((s) => s.setYtdlpAutoUpdate)
+  const dismissYtdlpUpdate = useStore((s) => s.dismissYtdlpUpdate)
+  const [autoChecked, setAutoChecked] = useState(false)
+  // The user clicked Update in this alert: keep it on screen while that update runs.
+  // A silent (automatic) update never shows the prompt.
+  const [userStarted, setUserStarted] = useState(false)
+  useEffect(() => {
+    if (ytdlp.phase !== 'updating' && ytdlp.phase !== 'available') setUserStarted(false)
+  }, [ytdlp.phase])
+  const showAvailable = ytdlp.phase === 'available' || (ytdlp.phase === 'updating' && userStarted)
+
+  // Save the first-time choice (if any) before acting on the button.
+  async function saveChoice(): Promise<void> {
+    const choice = firstTimeAutoChoice(ytdlp.autoUpdate, autoChecked)
+    if (choice !== undefined) await setYtdlpAutoUpdate(choice)
+  }
+
   const updateAction = {
     label: updatingYtdlp ? 'Updating…' : 'Update yt-dlp',
     run: () => void updateYtdlp(),
@@ -47,8 +71,38 @@ export function AlertBanner(): JSX.Element | null {
     })
   }
 
+  // A newer yt-dlp exists. Ask first; the user can also opt in to silent updates.
+  if (showAvailable) {
+    alerts.push({
+      key: 'ytdlp-available',
+      tone: 'info',
+      text: `A newer yt-dlp (${ytdlp.latest ?? '?'}) is available. You have ${ytdlp.current ?? 'an older version'}. Old versions can stop YouTube links from playing.`,
+      dismiss: () => void saveChoice().then(dismissYtdlpUpdate),
+      action: {
+        label: updatingYtdlp ? 'Updating…' : 'Update',
+        busy: updatingYtdlp,
+        run: () => {
+          setUserStarted(true)
+          void saveChoice().then(() => updateYtdlp())
+        }
+      },
+      secondary: { label: 'Not now', run: () => void saveChoice().then(dismissYtdlpUpdate) },
+      extra:
+        ytdlp.autoUpdate === undefined ? (
+          <label className="alert-check">
+            <input
+              type="checkbox"
+              checked={autoChecked}
+              onChange={(e) => setAutoChecked(e.target.checked)}
+            />
+            Update yt-dlp automatically from now on
+          </label>
+        ) : undefined
+    })
+  }
+
   // Repeated playback failures — usually a stale yt-dlp after YouTube changed something.
-  if (suggestYtdlpUpdate) {
+  if (suggestYtdlpUpdate && !showAvailable) {
     alerts.push({
       key: 'stale-ytdlp',
       text: 'Playback keeps failing — your yt-dlp may be out of date.',
@@ -73,14 +127,25 @@ export function AlertBanner(): JSX.Element | null {
   return (
     <div className="alert-stack">
       {alerts.map((a) => (
-        <div key={a.key} className="alert-banner" role="alert" aria-live="assertive">
+        <div
+          key={a.key}
+          className={`alert-banner${a.tone === 'info' ? ' info' : ''}`}
+          role={a.tone === 'info' ? 'status' : 'alert'}
+          aria-live={a.tone === 'info' ? 'polite' : 'assertive'}
+        >
           <span className="alert-icon" aria-hidden="true">
-            <Icon name="warning" size={16} />
+            <Icon name={a.tone === 'info' ? 'info' : 'warning'} size={16} />
           </span>
           <span className="alert-text">{a.text}</span>
+          {a.extra}
           {a.action && (
             <button className="alert-action" disabled={a.action.busy} onClick={a.action.run}>
               {a.action.label}
+            </button>
+          )}
+          {a.secondary && (
+            <button className="alert-secondary" disabled={a.action?.busy} onClick={a.secondary.run}>
+              {a.secondary.label}
             </button>
           )}
           <button className="alert-close" title="Dismiss" aria-label="Dismiss" onClick={a.dismiss}>
