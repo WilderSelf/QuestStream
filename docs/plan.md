@@ -308,6 +308,105 @@ Risk: low
 Escalate if: a theme cannot be set without restarting the app.
 Depends: R1
 
+## Milestone 3 — instant music and ambience start (approved 2026-12-15)
+
+Order: M1 → M2 → M3 → M4 → release v0.7.1 (owner runs the upload) → R1 → T1 → D4 → D5.
+Target (owner-approved): click Play to audible sound at 150 ms or less, as for pads, on the
+local speaker path. Discord delay is reported only.
+Finding (code read, 2026-12-15): a track dragged into Up Next and then started with its Play
+button is not prefetched. The app prefetches only on select, or for the first queue item
+when nothing plays (`store.ts`). It starts cold: yt-dlp lookup 1.1–1.4 s, Python start
+0.3 s, then the app path. Also, `DiscordBot.play` fades in over the crossfade time (2.5 s,
+linear) even from silence, so the first half second is barely audible. A link ambience loop
+restarts yt-dlp and ffmpeg at the end of each loop (`Mixer.ts` readFrame), which leaves a
+1–1.5 s gap.
+
+### M1 — feat: add a music start probe
+Goal: `npm run demo:latency -- --music` measures click Play on an Up Next item to sound, the
+way the owner does it: drag a link track from the library into Up Next while another track
+plays, then click that item's Play button. It runs 5 cold starts and 5 prefetched starts
+(item selected 10 s before Play). For each it prints the time to first sound and the time to
+"audible", which is the first 50 ms window within 10 dB of the track's level 3 s later. It adds
+a `trigger` mark in `DiscordBot.play`. This unit changes no timing.
+Files:
+- scripts/demo/latency.mjs — the `--music` mode.
+- src/main/bot/DiscordBot.ts — the `trigger` probe mark in `play`.
+- scripts/demo/README.md — the `--music` mode.
+Acceptance:
+- The run prints first-sound and audible medians for cold and prefetched starts — check: `npm run build && npm run demo:latency -- --music` — red on: a start that never reaches audible.
+- The audible time includes the fade-in — check: the prefetched audible median is over 500 ms on today's code — red on: an audible rule that ignores level.
+Validate: workflow.json
+Risk: low
+Escalate if: the drag-and-drop cannot be driven by Playwright (then use the same store action the drop calls, and say so).
+Depends: none
+
+### M2 — fix: start music at full level from silence
+Goal: `DiscordBot.play` uses the crossfade only when another track is audible on the music
+channel. From silence (nothing playing, paused, or the old track at gain 0) it uses a 30 ms
+ramp, enough to stop a click. A crossfade between two playing tracks does not change. Seeks
+keep their current behaviour.
+Files:
+- src/main/bot/DiscordBot.ts — the fade choice in `play`.
+- tests/music-fade.test.ts — fade from silence, crossfade from a playing track, from a paused track.
+Acceptance:
+- A prefetched start is audible within 150 ms — check: `npm run demo:latency -- --music` prefetched audible median — red on: today's 2.5 s fade.
+- A crossfade between two playing tracks still takes the crossfade time — check: `tests/music-fade.test.ts` — red on: a 30 ms cut between playing tracks.
+Validate: workflow.json
+Risk: low
+Escalate if: none.
+Depends: M1
+
+### M3 — feat: keep the start of Up Next in memory
+Goal: the main process keeps the first 8 s of the current track and the next 3 Up Next items
+decoded as PCM in memory, with the same ffmpeg arguments as the stream path. It also keeps the
+yt-dlp video lookup (`--load-info-json`) for those items, refreshed when older than 4 h or when
+it fails. Play mixes the head from memory at once and starts the real stream from the saved
+lookup at the same time. The stream's PCM joins exactly at the end of the head: drop its first
+8 s of bytes, as both decodes are the same (P3a found the decode byte-identical). If the
+stream is not ready at 8 s, the input waits as a cold stream does today. The renderer sends
+the Up Next order on every queue change (add, drag, reorder, remove, play). This replaces the
+one-track `prefetch`, which keeps a yt-dlp and ffmpeg pair open. Decode runs in the background,
+2 at a time. The decode processes exit after the head. Cap: 4 items, about 6 MB. Local files
+take the same path. Their start is a local ffmpeg spawn, so the head also hides that.
+Files:
+- src/main/bot/head-cache.ts — head decode, lookup cache, cap and eviction.
+- src/main/bot/Mixer.ts — an input that plays a head and then joins the stream at the head end.
+- src/main/bot/DiscordBot.ts — `play` uses the head; `setUpNext(songs)` replaces `prefetch`.
+- src/main/ipc/playback.ts, src/preload/index.ts, src/renderer/src/preview-api.js — the up-next IPC (the preview mock must match the preload).
+- src/renderer/src/store.ts — send the Up Next order on every queue change.
+- tests/head-cache.test.ts — cap, eviction, lookup refresh, and an exact join (a sine across the join has no step).
+Size-exception: the IPC and its preview mock must land with the cache that uses them.
+Acceptance:
+- A cold drag-and-play reaches audible within 150 ms once its head is ready — check: `npm run demo:latency -- --music` (head ready 10 s after the drag) — red on: the head disabled.
+- The join at 8 s has no gap and no repeat — check: `tests/head-cache.test.ts` with a real ffmpeg decode of a demo clip, comparing the joined PCM with one full decode — red on: an off-by-one-frame join.
+- No held processes: after the heads are ready, no yt-dlp or ffmpeg child is open for queued items — check: the probe prints the child count — red on: today's paused prefetch.
+- Memory stays within the cap — check: the probe prints main RSS before and after 4 heads — red on: a cap that is not enforced.
+Validate: workflow.json
+Risk: high
+Escalate if: a stream started from a saved lookup does not decode byte-identical to the head; the YouTube lookup expires sooner than 4 h.
+Depends: M2
+
+### M4 — feat: store and loop the ambience of the scene on air
+Goal: when a scene goes on air, its link ambience layers get a stored copy on disk, as P3b does
+for pads (same PadStore rules: background, 2 at a time, failure keeps the link). Nothing
+outside the scene on air is stored or buffered. A looping layer with a local file or a stored
+copy loops inside one ffmpeg process (`-stream_loop -1`), so a loop has no gap and no respawn.
+A link layer with no stored copy yet loops as today. Loudness and effects stay the same.
+Files:
+- src/main/ipc/library.ts — request stored copies for the ambience of the scene on air.
+- src/main/library/pad-store.ts — allow ambience items, with their own size cap (60 MB, 15 min).
+- src/main/bot/Mixer.ts — the in-process loop for local sources.
+- src/main/bot/DiscordBot.ts — ambience uses the stored copy.
+- tests/ambience-loop.test.ts — the loop has no gap (a real ffmpeg loop of a short clip, PCM continuous across the loop point).
+Acceptance:
+- A stored ambience layer loops with no silence over 20 ms at the loop point — check: `tests/ambience-loop.test.ts` and a 3-loop capture in `demo:latency -- --load` — red on: today's respawn loop.
+- Only the scene on air is stored — check: a test that a scene not on air triggers no download — red on: a store request for every scene.
+- Loudness of a looped stored layer matches the streamed layer within 1 LU — check: ebur128 on both — red on: a different filter chain.
+Validate: workflow.json
+Risk: high
+Escalate if: `loudnorm` across the loop point audibly pumps (then measure and report, do not hide it).
+Depends: M3
+
 ## Status table
 | Unit | State | Commit subject |
 |------|-------|----------------|
@@ -326,3 +425,7 @@ Depends: R1
 | P4 | skipped | docs: call out the remaining pad delay (target met: file pads 143–149 ms, link pads 139–154 ms, median 146) |
 | R1 | todo | feat: re-shoot at 2560×1440 on monitor 1 |
 | T1 | todo | feat: add the theme showcase |
+| M1 | todo | feat: add a music start probe |
+| M2 | todo | fix: start music at full level from silence |
+| M3 | todo | feat: keep the start of Up Next in memory |
+| M4 | todo | feat: store and loop the ambience of the scene on air |
