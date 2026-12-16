@@ -1,0 +1,17 @@
+{
+  "_note": "One entry per shot, in reel order. source: desktop (a slice of desktop.mp4), phone (phone.mp4 beside phone-desktop.mp4), discord (demo-out/raw/discord.mp4, or a still when it is missing), packfile (the saved .questpack), end (the end card). mark: a name from shots.json (desktop) or phone-take.json (phone). start: seconds after the mark. dur: seconds on screen. A slice keeps its own sound, never moved.",
+  "shots": [
+    { "id": "hook", "source": "desktop", "mark": "shot1", "start": 0, "dur": 8, "caption": "Press F1 and the whole tavern scene starts" },
+    { "id": "import", "source": "desktop", "mark": "shot2", "start": 1.2, "dur": 6, "caption": "Paste a YouTube link to add it to your library" },
+    { "id": "mix", "source": "desktop", "mark": "shot3", "start": 1.0, "dur": 6, "caption": "Layer ambience and set each volume" },
+    { "id": "hotkeys", "source": "desktop", "mark": "shot4", "start": 0, "dur": 7, "caption": "Soundboard hotkeys: press 1, press 2" },
+    { "id": "scene-change", "source": "desktop", "mark": "shot5", "start": 0, "dur": 9, "caption": "Press F2 and the tavern fades into the dungeon" },
+    { "id": "phone-scene", "source": "phone", "mark": "tapTavern", "start": -0.5, "dur": 5, "caption": "Switch scenes from your phone's browser" },
+    { "id": "phone-pad", "source": "phone", "mark": "tapPad", "start": -0.5, "dur": 4.5, "caption": "Fire a sound with one tap" },
+    { "id": "discord", "source": "discord", "start": 0, "dur": 4, "caption": "Play the mix to your whole party in Discord",
+      "still": { "title": "Discord voice channel", "lines": ["QuestStream joins as a bot", "and plays the mix for everyone"] } },
+    { "id": "export", "source": "desktop", "mark": "shot6", "start": 0.6, "dur": 3, "caption": "Export a scene as a .questpack file" },
+    { "id": "packfile", "source": "packfile", "dur": 3, "caption": "Links and settings only, never audio" },
+    { "id": "end", "source": "end", "dur": 5, "title": "QuestStream", "subtitle": "Free and open source" }
+  ]
+}

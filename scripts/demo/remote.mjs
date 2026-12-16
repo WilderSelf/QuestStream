@@ -14,7 +14,7 @@ import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  CLIPS, launchDemoApp, acceptDisclaimer, importClips, buildScenes, makeLog
+  launchDemoApp, acceptDisclaimer, importClips, buildScenes, makeLog
 } from './drive.mjs'
 import {
   RAW, WIDTH, HEIGHT, sleep, startAudio, startVideo, mux
@@ -113,17 +113,6 @@ async function main() {
     await sleep(1000)
     await importClips({ page, log })
     await buildScenes({ page, log })
-
-    // The remote lists the global soundboard, not scene pads. Pin the chains sound to it,
-    // like a double-click on a Soundboard row in the library does.
-    const chains = CLIPS.find((c) => c.key === 'chains').match
-    await page.evaluate(async ([src, flags]) => {
-      const lib = await window.api.library.get()
-      const song = lib.songs.find((x) => new RegExp(src, flags).test(x.title))
-      if (!song) throw new Error('chains clip is not in the library')
-      await window.api.soundboard.add(song.id)
-    }, [chains.source, chains.flags])
-    log('setup: chains sound pinned to the soundboard')
 
     // The pairing, as a user does it: Settings -> Remote, Enable remote, read the pairing link.
     // The link carries a single-use code. The remote page swaps it for the token.

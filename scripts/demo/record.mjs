@@ -38,7 +38,8 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** The monitor of the default output, for example `alsa_output.pci-....analog-stereo.monitor`. */
 function monitorSource() {
-  const sink = execFileSync('pactl', ['get-default-sink'], { encoding: 'utf8' }).trim()
+  // DEMO_SINK names a sink to capture in place of the default, for example a null sink for a silent take.
+  const sink = process.env.DEMO_SINK || execFileSync('pactl', ['get-default-sink'], { encoding: 'utf8' }).trim()
   if (!sink) throw new Error('pactl reports no default sink')
   return `${sink}.monitor`
 }

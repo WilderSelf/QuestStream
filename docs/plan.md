@@ -271,23 +271,34 @@ Depends: P3b
 
 ### R1 — feat: re-shoot at 2560×1440 on monitor 1
 Goal: `npm run demo:record` and `npm run demo:remote` capture at 2560×1440, 30 fps, with the
-window full screen on monitor 1 (HDMI-A-1, 2560×1440 at x=1920). Wayland does not let an app
-place its own window, and the KWin rules file is off limits, so run the demo app under XWayland
+window full screen on monitor 1 (HDMI-A-1, 2560×1440 at x=1920, y=0, read with
+`kscreen-doctor -o` on 2026-12-15; DP-2 is at 0,184). Wayland does not let an app place its own
+window, and the KWin rules file is off limits, so run the demo app under XWayland
 (`--ozone-platform=x11`) and place it with `setBounds`. Capture stays window only. The probe
-flash and beep stay in the lead-in. Then re-record all raw clips on the fixed app.
+flash and beep stay in the lead-in. Every take is silent (unit R1a). Set `PAD_LIMIT_MS` in
+`drive.mjs` to 150, the milestone-2 target, and replace the old readings in the README section
+"File pad delay" with the new ones. Before the first take, move the old 1080p clips from
+`demo-out/raw/` to `demo-out/raw-1080/`. Calibrate the sync on the null sink: make one take and
+run `sync-probe.mjs`. If the offset is over 20 ms either way, make 2 more takes, set their mean
+as the silent-mode default of `AUDIO_SHIFT_MS` in `record.mjs`, run `record.mjs --mux-only` and
+probe again. Then record the final clips: `desktop.mp4`, `phone.mp4`, `phone-desktop.mp4` and
+`shots.json` in `demo-out/raw/`. The implementer writes the code and runs validate only. It
+does not launch the app. /advance runs each check below with the sandbox off.
 Files:
-- scripts/demo/drive.mjs — size and place the window.
-- scripts/demo/record.mjs — 2560×1440 capture.
+- scripts/demo/drive.mjs — size and place the window, the 150 ms pad limit.
+- scripts/demo/record.mjs — 2560×1440 capture, the silent-mode shift.
 - scripts/demo/remote.mjs — 2560×1440 desktop clip.
-- scripts/demo/README.md — the monitor setup.
+- scripts/demo/README.md — the monitor setup, the calibration and the new pad readings.
 Acceptance:
-- `desktop.mp4` is 2560×1440 30 fps with sound — check: `ffprobe` — red on: 1920×1080.
-- Sync within 40 ms — check: `node scripts/demo/sync-probe.mjs` — red on: the 200 ms test delay.
-- The window is on monitor 1 — check: window bounds logged by the driver start at x=1920 — red on: a window on monitor 2.
+- `desktop.mp4` and `phone-desktop.mp4` are 2560×1440, 30 fps, with sound — check: `ffprobe` on both — red on: 1920×1080.
+- Sync within 40 ms — check: `node scripts/demo/sync-probe.mjs` — red on: the 200 ms test delay (`DEMO_AUDIO_DELAY_MS=200 node scripts/demo/record.mjs --mux-only`, then the probe; re-mux without it after).
+- The window is on monitor 1 — check: the driver logs window bounds x=1920, y=0, 2560×1440 — red on: a window on DP-2.
+- The app fills each shot — check: extract one frame per mark in `demo-out/raw/shots.json` to `demo-out/checks/r1-<shot>.png` with `ffmpeg -ss`, and look at each — red on: black bars, a cropped app or another window.
+- A file pad sounds within 150 ms — check: the `PAD_DELAY` line of the take — red on: pads imported as links.
 Validate: workflow.json
 Risk: low
-Escalate if: XWayland cannot place the window on monitor 1.
-Depends: P4
+Escalate if: XWayland cannot place the window on monitor 1; sync is over 40 ms after calibration; a file pad takes over 150 ms (the target belongs to the owner: report the numbers, do not change the limit).
+Depends: R1a
 
 ### T1 — feat: add the theme showcase
 Goal: `npm run demo:themes` puts the demo app in one mid-session state (Tavern on air, queue
@@ -295,7 +306,9 @@ filled, pads visible) and captures it once per built-in theme (Daylight, Torchli
 Refined, from `BUILTIN_THEMES` in `store.ts`) at 2560×1440, window only. It composites them in
 diagonal bands with thin light seams. Each band gets a chip "01 | DAYLIGHT" with its two swatch
 colours. Outputs in `demo-out/final/`: `themes.png` (2560×1440), `themes-1080.png`, and
-`themes-sweep.mp4` (6 s, the diagonal sweeps across). Real captures only, no retouching.
+`themes-sweep.mp4` (6 s, the diagonal sweeps across). Real captures only, no retouching. The app runs silent (unit R1a), and the stills need no
+sound. The implementer writes the code and runs validate only. /advance runs the checks with
+the sandbox off.
 Files:
 - scripts/demo/themes.mjs — capture and composite.
 - package.json — the `demo:themes` script.
@@ -417,6 +430,49 @@ Risk: high
 Escalate if: `loudnorm` across the loop point audibly pumps (then measure and report, do not hide it).
 Depends: M3
 
+## Milestone 4 — silent overnight re-shoot (approved 2026-12-15)
+
+Order: R1a → R1 → T1, run overnight by `run.sh`. The loop then stops at D4, which needs the
+owner. Rules for every unit of this run:
+- The owner approved this overnight run on 2026-12-15. Work through the night. The bedtime rule
+  does not apply to these units.
+- Every take is silent: the app plays into the null sink `qs_rec`, never into the speakers. Never
+  change the default sink.
+- Capture the app window through Playwright only. Never take a desktop screenshot or recording.
+- Every ffmpeg pulse capture keeps its input-side `-t` limit. Do not wait with `pgrep -f` loops.
+  Leave no app, ffmpeg or yt-dlp process running at the end of a unit.
+- Never read the token in `~/.config/queststream-demo/bot-token`. Never write to
+  `~/.config/QuestStream`.
+- A subagent cannot get a sandbox-off call in a headless run. The implementer writes the code
+  and runs validate only. /advance runs each `check:` itself, with the sandbox off.
+
+### R1a — feat: record silently into a null sink
+Goal: when `DEMO_SILENT` is not `0`, the demo scripts load a null sink named `qs_rec`
+(`pactl load-module module-null-sink sink_name=qs_rec
+sink_properties=device.description=QuestStream-recording`), start the app with
+`PULSE_SINK=qs_rec`, and capture `qs_rec.monitor` (the `DEMO_SINK` override already in
+`record.mjs` and `latency.mjs`). One helper in `record.mjs`, `silentSink()`, returns
+`{ sink, env, close }`. It reuses a `qs_rec` module that already exists, and unloads the module
+on exit, on error, on SIGINT and on SIGTERM. `DEMO_SILENT=0` keeps the old path: the default
+sink, no module. The default sink never changes. A manual test on 2026-12-15 showed the method
+works: speakers at -91 dB, the latency run passed (capture 127 ms, speaker 114 ms). The
+implementer writes the code and runs validate only. It does not launch the app. /advance runs
+each check below with the sandbox off.
+Files:
+- scripts/demo/record.mjs — `silentSink()` and the capture of its monitor.
+- scripts/demo/drive.mjs — start the app with the helper's env.
+- scripts/demo/latency.mjs — use the helper.
+- scripts/demo/remote.mjs — use the helper.
+- scripts/demo/README.md — the silent mode and `DEMO_SILENT=0`.
+Acceptance:
+- The speakers stay silent — check: run `node scripts/demo/latency.mjs` while `ffmpeg -f pulse -t 120 -i "$(pactl get-default-sink).monitor" demo-out/logs/speakers.wav` records, then `ffmpeg -i demo-out/logs/speakers.wav -af volumedetect -f null -` shows max_volume of -80 dB or lower — red on: the same run with `DEMO_SILENT=0`.
+- The silent run measures the app — check: the same `latency.mjs` run exits 0 (capture and speaker within 40 ms) — red on: a capture of the default sink, which hears no sound.
+- No module is left — check: `pactl list short modules | grep -c sink_name=qs_rec` prints 0 after a normal run and after a run stopped with SIGINT at 20 s — red on: no cleanup handler.
+Validate: workflow.json
+Risk: low
+Escalate if: the app's sound reaches the default sink while `PULSE_SINK` is set.
+Depends: none
+
 ## Status table
 | Unit | State | Commit subject |
 |------|-------|----------------|
@@ -424,8 +480,6 @@ Depends: M3
 | D1 | done | chore: add Playwright and a scripted demo driver |
 | D2 | done | feat: record the demo with audio |
 | D3 | done | feat: record the phone remote |
-| [OWNER] D4 | todo | Discord demo account and bot |
-| D5 | todo | feat: cut the reel |
 | P1 | done | feat: add a pad latency probe |
 | P2 | done | fix: shrink the speaker start buffer |
 | P2b | done | fix: clock the mixer at a steady 20 ms |
@@ -433,9 +487,13 @@ Depends: M3
 | P2c | done | fix: trim the speaker ring to its start buffer |
 | P3b | done | feat: store link pads on disk at import |
 | P4 | skipped | docs: call out the remaining pad delay (target met: file pads 143–149 ms, link pads 139–154 ms, median 146) |
+| P4 | void | 2026-12-15: skipped, the target is met. `void` is the final state that /advance reads. |
+| R1a | todo | feat: record silently into a null sink |
 | R1 | todo | feat: re-shoot at 2560×1440 on monitor 1 |
 | T1 | todo | feat: add the theme showcase |
 | M1 | done | feat: add a music start probe |
 | M2 | done | fix: start music at full level from silence (prefetched start as heard 272–312 ms, was 616; the 150 ms target is not proven, the lead-corrected probe disagrees with itself, see M3) |
 | M3 | done | feat: keep the start of Up Next in memory (head start audible at 91 ms after the clip's own 220 ms lead, speaker mark 159 ms from click; cold 3117 ms) |
 | M4 | done | feat: store and loop the ambience of the scene on air (loop point silence 740 ms streamed, 60 ms local respawn, 0 ms stored; loudness 0.1 LU apart) |
+| [OWNER] D4 | todo | Discord demo account and bot |
+| D5 | todo | feat: cut the reel |
