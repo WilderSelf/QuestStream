@@ -189,6 +189,29 @@ desktop, the Discord shot and the export shot.
 4. Use `reel-silent.mp4` where autoplay is silent. Use `scene-change.gif` for chat threads.
 5. When the Discord clip exists, record it, run `npm run demo:cut` again and check the shot.
 
+## Theme showcase
+`npm run demo:themes` shows the three built-in themes in one picture. It needs the same things
+as `demo:record`, plus `ffmpeg`, `ffprobe`, `fc-match` and the Inter font. In Claude Code, turn
+the sandbox off.
+
+1. Run `npm run build`, then `npm run demo:themes`.
+2. The script starts the app silent (sink `qs_rec`), sets the window to 2560x1440 and builds
+   the demo library and scenes. Then it presses F1, so the Tavern is on air with Up Next filled.
+3. For each theme it opens Settings, Display, picks the theme and closes the dialog. The app
+   does not restart. It saves the app window (no desktop) to `demo-out/themes/NN-<id>.png`.
+   It stops if a theme did not apply, or if two captures are identical.
+4. The order is Daylight, Torchlit, Nord Refined. Names and swatch colours come from
+   `BUILTIN_THEMES` in `src/renderer/src/store.ts`.
+5. ffmpeg joins the captures in diagonal bands with thin light seams. Each band has a chip,
+   for example "01 | DAYLIGHT", with the two swatch colours. The captures are not retouched.
+6. Output in `demo-out/final/`: `themes.png` (2560x1440), `themes-1080.png` (1920x1080) and
+   `themes-sweep.mp4` (1920x1080, 6 s, silent). In the video both seams start at the right
+   edge and move left to their place in 5 s.
+7. Check the sizes with `ffprobe`. The script also checks them and exits 1 on a mismatch.
+
+`node scripts/demo/themes.mjs --compose-only` joins the last three captures again. It needs no
+GUI. Use it to tune the layout.
+
 ## Output
 Everything goes under `demo-out/`, which git ignores. Raw takes are in `demo-out/raw/`
 (`desktop.mp4`, `phone.mp4`, `phone-desktop.mp4`, `take.json`, `shots.json`, and the work files `audio.mkv`, `frames/`).
