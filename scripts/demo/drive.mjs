@@ -19,7 +19,9 @@ export const MEDIA = resolve(DEMO_OUT, 'media') // the two one-shot clips, downl
 export const EXPORT_DIR = resolve(DEMO_OUT, 'export') // where the .questpack export lands
 const RAW = resolve(DEMO_OUT, 'raw')
 export const SHOTS_FILE = resolve(RAW, 'shots.json') // wall-clock marks of each shot, for cut.mjs
-export const PAD_LIMIT_MS = 300 // a file pad must sound within this long of its key press
+export const PAD_LIMIT_MS = 150 // a file pad must sound within this long of its key press
+// Monitor 1 (HDMI-A-1), read with `kscreen-doctor -o` on 2026-12-15. The window fills it.
+export const MONITOR = { x: 1920, y: 0, width: 2560, height: 1440 }
 
 // Every fixed wait of the shot script, in milliseconds. Tune the timing here.
 export const WAITS = {
@@ -83,13 +85,31 @@ export async function launchDemoApp(launchOptions = {}) {
   cleanProfile()
   // `launchOptions.env` (for example `PULSE_SINK` from silentSink) adds to the base env.
   const app = await electron.launch({
-    args: [REPO, `--user-data-dir=${PROFILE}`],
+    // XWayland (`--ozone-platform=x11`) lets setBounds place the window. Wayland does not.
+    args: [REPO, `--user-data-dir=${PROFILE}`, '--ozone-platform=x11'],
     cwd: REPO, // the app finds yt-dlp and ffmpeg in <cwd>/bin
     ...launchOptions,
     env: { ...process.env, XDG_CONFIG_HOME: XDG_HOME, ...launchOptions.env }
   })
   const page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
+  // Place the window full screen on monitor 1, then prove where it is.
+  const bounds = await app.evaluate(async ({ BrowserWindow }, m) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    win.setBounds(m)
+    win.setFullScreen(true)
+    await new Promise((r) => setTimeout(r, 1500))
+    win.setBounds(m)
+    await new Promise((r) => setTimeout(r, 500))
+    return win.getBounds()
+  }, MONITOR)
+  console.log(`[demo] window bounds x=${bounds.x}, y=${bounds.y}, ${bounds.width}x${bounds.height}`)
+  for (const k of Object.keys(MONITOR)) {
+    if (bounds[k] !== MONITOR[k]) {
+      await app.close().catch(() => {})
+      throw new Error(`window bounds ${JSON.stringify(bounds)}, expected ${JSON.stringify(MONITOR)}`)
+    }
+  }
   // Never trust the flag: prove the app uses the demo profile before the driver does anything.
   // (The app seeds and writes only inside its own userData, so nothing real is touched yet.)
   const userData = await app.evaluate(({ app: a }) => a.getPath('userData'))
@@ -245,9 +265,9 @@ async function pinChains({ page, log }) {
   log('setup: chains sound pinned to the global soundboard on key 1')
 }
 
-/** The default sink monitor, so the capture hears the app and nothing else on the desktop. */
+/** The monitor of DEMO_SINK (the null sink of a silent take), else of the default sink. */
 function monitorSource() {
-  const sink = execFileSync('pactl', ['get-default-sink'], { encoding: 'utf8' }).trim()
+  const sink = process.env.DEMO_SINK || execFileSync('pactl', ['get-default-sink'], { encoding: 'utf8' }).trim()
   if (!sink) throw new Error('pactl reports no default sink')
   return `${sink}.monitor`
 }
@@ -261,7 +281,7 @@ function monitorSource() {
 export async function measurePadDelay({ page, log }) {
   mkdirSync(RAW, { recursive: true })
   const file = resolve(RAW, 'pad-audio.mkv')
-  const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-i', monitorSource(),
+  const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-t', '60', '-i', monitorSource(),
     '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', file], { stdio: ['pipe', 'ignore', 'pipe'] })
   let err = ''
   ff.stderr.on('data', (d) => { err += d })

@@ -490,6 +490,28 @@ Risk: low
 Escalate if: the capture must also stop in `record.mjs` or `remote.mjs` for the same cause.
 Depends: R1a
 
+### R1c — fix: let the demo driver start again
+Goal: `npm run demo:drive` runs the shot script again. Today it exits 13 before the app starts,
+with "Detected unsettled top-level await". Since R1a, the CLI block of `drive.mjs` loads
+`silentSink` with `await import('./record.mjs')`. `record.mjs` imports `drive.mjs`, the entry
+module that has not finished, so the import never settles. Found in R1 on 2026-12-16. Move
+`silentSink` and its `pactl` helper to a new `scripts/demo/sink.mjs` that imports nothing from
+the other demo scripts. `drive.mjs`, `record.mjs`, `remote.mjs` and `latency.mjs` import it
+statically. Keep the behaviour of `silentSink` the same.
+Files:
+- scripts/demo/sink.mjs — new: `silentSink` and `pactl`.
+- scripts/demo/drive.mjs — static import from `sink.mjs`.
+- scripts/demo/record.mjs — remove `silentSink`, import it from `sink.mjs`.
+- scripts/demo/remote.mjs — import `silentSink` from `sink.mjs`.
+- scripts/demo/latency.mjs — import `silentSink` from `sink.mjs`.
+Acceptance:
+- The driver runs — check: `npm run build && npm run demo:drive` with the sandbox off exits 0 — red on: the code on main before this unit (exit 13).
+- Takes stay silent — check: `npm run demo:record` with the sandbox off logs `silent, sink qs_rec` and exits 0, and `pactl list short modules | grep -c sink_name=qs_rec` prints 0 after it — red on: a `silentSink` that loads no module.
+Validate: workflow.json
+Risk: low
+Escalate if: a demo script needs `silentSink` to keep state shared with `record.mjs`.
+Depends: R1
+
 ## Status table
 | Unit | State | Commit subject |
 |------|-------|----------------|
@@ -512,6 +534,7 @@ Depends: R1a
 | R1b | done | fix: stop the latency capture on SIGINT (SIGINT at 20 s: 1 pulse capture left on main, 0 with the fix; normal run exit 0, speaker 110 ms vs capture 123 ms) |
 | R1b | ready-to-ship | subject "fix: stop the latency capture on SIGINT"; body: startCapture() tracks each pulse capture, an exit handler kills each live one, 900 s cap kept; SIGINT at 20 s leaves 0 captures (1 on main), normal run exit 0. resume: feat/stop-capture-on-sigint@14c2bc5 |
 | R1 | todo | feat: re-shoot at 2560×1440 on monitor 1 |
+| R1c | ready | fix: let the demo driver start again — R1 finding 2026-12-16: `demo:drive` exits 13 on an import cycle with `record.mjs` (from R1a) |
 | T1 | todo | feat: add the theme showcase |
 | M1 | done | feat: add a music start probe |
 | M2 | done | fix: start music at full level from silence (prefetched start as heard 272–312 ms, was 616; the 150 ms target is not proven, the lead-corrected probe disagrees with itself, see M3) |
@@ -519,3 +542,6 @@ Depends: R1a
 | M4 | done | feat: store and loop the ambience of the scene on air (loop point silence 740 ms streamed, 60 ms local respawn, 0 ms stored; loudness 0.1 LU apart) |
 | [OWNER] D4 | todo | Discord demo account and bot |
 | D5 | todo | feat: cut the reel |
+| R1b | shipped | 2026-12-16: merged as PR #59. |
+| R1 | done | feat: re-shoot at 2560×1440 on monitor 1 (bounds x=1920, y=0, 2560x1440, red on DP-2; desktop.mp4 and phone-desktop.mp4 2560x1440 30 fps with sound; sync +22.7/+15.1/+19.6 ms, silent shift -19, then +0.6 ms, red 198.6 ms on the 200 ms delay; PAD_DELAY 121/104/120/124 ms; 6 shot frames fill the app. Also fixed: the pad probe recorded the default sink, not qs_rec, and read 15907 ms. Phone window not placed: no fix needed, its clip is a 920x1990 page screencast) |
+| R1 | ready-to-ship | subject "feat: re-shoot at 2560×1440 on monitor 1"; body: XWayland window placed full screen on monitor 1 (bounds checked, red on DP-2), 2560x1440 30 fps capture, PAD_LIMIT_MS 150, pad probe records DEMO_SINK, silent shift -19 ms; sync +0.6 ms, pads 104–124 ms; new unit R1c. resume: feat/reshoot-1440@1f73e45 |
