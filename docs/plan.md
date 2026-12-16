@@ -375,8 +375,14 @@ Files:
 - src/main/ipc/playback.ts, src/preload/index.ts, src/renderer/src/preview-api.js — the up-next IPC (the preview mock must match the preload).
 - src/renderer/src/store.ts — send the Up Next order on every queue change.
 - tests/head-cache.test.ts — cap, eviction, lookup refresh, and an exact join (a sine across the join has no step).
-Size-exception: the IPC and its preview mock must land with the cache that uses them.
+Size-exception: the IPC and its preview mock must land with the cache that uses them, and latency.mjs takes the probe fix.
+First (carried from M2, 2026-12-15): find why a prefetched music start is heard at 272 ms
+when a pad is heard at about 145 ms, with both mixed within 10 ms of the click. Make the
+`--music` probe agree with itself: its lead-corrected "app audible" (92 ms) is below the
+speaker path alone (about 110 ms), so the clip-lead correction is wrong. Add the worklet and
+speaker stages to the music run, as for pads.
 Acceptance:
+- The music probe agrees with itself: the capture first sound minus the clip lead is within 40 ms of the speaker stage — check: `npm run demo:latency -- --music` — red on: today's correction.
 - A cold drag-and-play reaches audible within 150 ms once its head is ready — check: `npm run demo:latency -- --music` (head ready 10 s after the drag) — red on: the head disabled.
 - The join at 8 s has no gap and no repeat — check: `tests/head-cache.test.ts` with a real ffmpeg decode of a demo clip, comparing the joined PCM with one full decode — red on: an off-by-one-frame join.
 - No held processes: after the heads are ready, no yt-dlp or ffmpeg child is open for queued items — check: the probe prints the child count — red on: today's paused prefetch.
@@ -426,6 +432,6 @@ Depends: M3
 | R1 | todo | feat: re-shoot at 2560×1440 on monitor 1 |
 | T1 | todo | feat: add the theme showcase |
 | M1 | done | feat: add a music start probe |
-| M2 | todo | fix: start music at full level from silence |
+| M2 | done | fix: start music at full level from silence (prefetched start as heard 272–312 ms, was 616; the 150 ms target is not proven, the lead-corrected probe disagrees with itself, see M3) |
 | M3 | todo | feat: keep the start of Up Next in memory |
 | M4 | todo | feat: store and loop the ambience of the scene on air |

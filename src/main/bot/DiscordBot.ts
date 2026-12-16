@@ -148,6 +148,11 @@ export class MixFeed {
 }
 import { clampCrossfadeMs, DEFAULT_CROSSFADE_MS } from '../../shared/num'
 
+/** A track that starts from silence ramps in over this long: enough to stop a click, short enough to hear at once. */
+const START_RAMP_MS = 30
+/** An old track below this gain does not count as audible, so the next track does not crossfade from it. */
+const AUDIBLE_GAIN = 0.01
+
 export declare interface DiscordBot {
   on(event: 'botStatus', l: (s: BotStatus) => void): this
   on(event: 'playerStatus', l: (s: PlayerStatus) => void): this
@@ -538,14 +543,26 @@ export class DiscordBot extends EventEmitter {
     return /^https?:\/\//i.test(song.url)
   }
 
-  /** Play a song on the music channel, crossfading from whatever was playing. */
+  /** True when the current music input is playing, not paused, and its target gain is above silence. */
+  private musicAudible(): boolean {
+    if (!this.currentMusicId || this.musicPaused || this.musicBuffering) return false
+    const old = this.mixer.getInput(this.currentMusicId)
+    if (!old || old.done || old.paused) return false
+    const gain = this.musicVolume * (this.ducked ? this.duckLevel : 1)
+    return gain > AUDIBLE_GAIN
+  }
+
+  /** Play a song on the music channel. It crossfades from a playing track and ramps in from silence. */
   async play(song: Song, seekSec = 0): Promise<void> {
     if (!this.playable(song)) {
       this.emit('notice', { message: 'Refusing to play a track with an invalid URL.', kind: 'error' })
       return
     }
     const immediate = seekSec > 0
-    const fade = immediate ? 0 : this.crossfadeMs
+    // Crossfade only when the old track is audible. From silence the new track starts at full level
+    // after a short ramp, enough to stop a click. A seek keeps its immediate cut.
+    const audible = this.musicAudible()
+    const fade = immediate ? 0 : audible ? this.crossfadeMs : START_RAMP_MS
 
     // Adopt a matching prefetched input (already buffered → instant start).
     const warm =
@@ -553,7 +570,9 @@ export class DiscordBot extends EventEmitter {
         ? this.mixer.getInput(this.prefetched.id)
         : null
 
-    if (this.currentMusicId) this.mixer.removeInput(this.currentMusicId, fade)
+    // An audible old track fades out. A paused, silent or still buffering one has nothing to fade,
+    // and a paused input never advances, so a fade would never end: drop it at once.
+    if (this.currentMusicId) this.mixer.removeInput(this.currentMusicId, audible ? fade : 0)
 
     let id: string
     if (warm) {
