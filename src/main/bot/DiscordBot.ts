@@ -718,7 +718,12 @@ export class DiscordBot extends EventEmitter {
 
   // ---- ambience layers (looping) ----
 
-  playAmbience(slotId: string, song: Song, volume: number): void {
+  /**
+   * Start a looping layer. A local song (a file, or the stored copy of a link) loops inside one ffmpeg,
+   * with no gap. `refresh` gives the song again at a respawn, so a link stored after the layer began
+   * switches to its copy at the next loop end (unit M4).
+   */
+  playAmbience(slotId: string, song: Song, volume: number, refresh?: () => Song | undefined): void {
     if (!this.playable(song)) {
       this.emit('notice', { message: 'Refusing to loop a layer with an invalid URL.', kind: 'error' })
       return
@@ -729,6 +734,10 @@ export class DiscordBot extends EventEmitter {
       gain: clamp01(volume),
       fadeInMs: 800,
       loop: true,
+      refreshSong: refresh && (() => {
+        const next = refresh()
+        return this.playable(next) ? next : undefined
+      }),
       onError: (reason) =>
         this.emit('notice', { message: `Ambience “${song.title}” failed: ${reason}`, kind: 'error', code: 'playback-failed' })
     })

@@ -13,8 +13,13 @@
 // drop, before the head of B is ready) and 5 head starts (Play 10 s after the drop), and prints the first-sound and audible medians,
 // the speaker stage, the count of yt-dlp and ffmpeg children, and the main process RSS before and after 4 heads.
 // With --select the head starts also click B's row before Play (the old prefetch trigger, to show the held processes of the old code).
+// With --ambience the script measures the loop point of an ambience layer (unit M4). It serves a 4 s tone from 127.0.0.1 and imports it
+// as a link. First it plays the layer from the link, with no scene on air (nothing is stored), and captures 3 loop points: the respawn gap.
+// Then it puts a scene with that layer on air, waits for the stored copy, plays the layer again and captures 3 loops. Both captures
+// print each silence over 20 ms after the first sound. The stored loop must have none (exit 1 if it has).
 // See scripts/demo/README.md. Exit code 0 when the speaker time (last stage plus output latency) and the capture agree within 40 ms.
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
+import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { launchDemoApp, makeLog, acceptDisclaimer, DEMO_OUT, CLIPS } from './drive.mjs'
@@ -38,6 +43,7 @@ const CHAINS_FILE = resolve(MEDIA, 'Horror Chains Rattle Sound Effect.mp3')
 const PAD_FILE = resolve(MEDIA, 'latency-probe-pad.mp3')
 const LOAD = process.argv.includes('--load')
 const MUSIC = process.argv.includes('--music')
+const AMBIENCE = process.argv.includes('--ambience')
 const SELECT = process.argv.includes('--select')
 // Modes of --music, by how long after the drop Play is clicked: cold about 0.8 s, drop1 about 1 s, drop2 about 2 s, head 10 s (unit M3).
 const MODES = (process.argv.find((a) => a.startsWith('--modes='))?.slice(8) ?? 'cold,drop1,drop2,head').split(',')
@@ -469,9 +475,97 @@ async function runMusic(app, page, lines, log) {
   await headMemory(app, page, log)
 }
 
+// ---------------------------------------------------------------- --ambience (unit M4)
+const LOOP_SEC = 4
+const SILENCE_LIMIT_MS = 20
+
+/** Capture the default sink for `sec` seconds (the `-t` is on the input side, so it stops by itself). Returns the file. */
+async function captureFor(file, sec, during) {
+  const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-t', String(sec + 5), '-i', monitorSource(),
+    '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', file], { stdio: ['pipe', 'ignore', 'pipe'] })
+  let err = ''
+  ff.stderr.on('data', (d) => { err += d })
+  for (let i = 0; i < 100 && !/size=|time=/.test(err); i += 1) await sleep(50)
+  if (!/size=|time=/.test(err)) throw new Error(`audio capture did not start:\n${err}`)
+  await during()
+  await sleep(sec * 1000)
+  await new Promise((res) => { ff.on('close', res); ff.stdin.write('q') })
+}
+
+/** Silences over the limit that sit between the first sound and the end of the capture's last sound. Times in seconds from the first sound. */
+function silencesAfterFirstSound(file) {
+  const sd = spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', file, '-af', `silencedetect=noise=-60dB:d=${SILENCE_LIMIT_MS / 1000}`, '-f', 'null', '-'],
+    { encoding: 'utf8', maxBuffer: 1 << 28 })
+  const starts = [...sd.stderr.matchAll(/silence_start: ([\d.]+)/g)].map((m) => Number(m[1]))
+  const ends = [...sd.stderr.matchAll(/silence_end: ([\d.]+) \| silence_duration: ([\d.]+)/g)].map((m) => ({ end: Number(m[1]), dur: Number(m[2]) }))
+  const first = ends[0]?.end // the lead silence ends at the first sound
+  if (first === undefined) throw new Error('no sound in the capture')
+  const out = []
+  for (let i = 1; i < ends.length; i += 1) out.push({ at: starts[i] - first, ms: ends[i].dur * 1000 })
+  return { first, gaps: out }
+}
+
+async function runAmbience(app, page, log) {
+  mkdirSync(MEDIA, { recursive: true })
+  const tone = resolve(MEDIA, 'amb-loop-tone.mp3')
+  execFileSync(resolve(REPO, 'bin/ffmpeg'), ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', `sine=f=440:d=${LOOP_SEC}:sample_rate=48000,volume=0.5`, '-ac', '2', tone])
+  const bytes = readFileSync(tone)
+  const server = createServer((req, res) => { res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': bytes.length }); res.end(req.method === 'HEAD' ? undefined : bytes) })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/amb-loop-tone.mp3`
+    const res = await page.evaluate((u) => window.api.library.addUrl(u, { kind: 'ambience' }), url)
+    if (!res.ok) throw new Error(`link import failed: ${JSON.stringify(res)}`)
+    const getSong = () => page.evaluate(async () => (await window.api.library.get()).songs.find((x) => /amb-loop-tone/i.test(x.title + x.url)))
+    let song = await getSong()
+    if (!song) throw new Error('the tone link is not in the library')
+    if (song.localCopy) throw new Error('an ambience import must not store a copy before its scene is on air')
+    log(`setup: tone imported as a link (${song.url})`)
+
+    // A: the link streams and respawns at each loop end.
+    const fileA = resolve(RAW, 'ambience-stream.mkv')
+    await captureFor(fileA, LOOP_SEC * 4 + 12, async () => {
+      await sleep(500)
+      await page.evaluate((s) => window.api.ambience.play('amb1', s, 0.6), song)
+    })
+    await page.evaluate(() => window.api.ambience.stop('amb1'))
+    await sleep(1500)
+    song = await getSong()
+    if (song.localCopy) throw new Error('the song was stored with no scene on air')
+
+    // B: a scene goes on air, the app stores the copy, and the layer loops inside one ffmpeg.
+    const scene = await page.evaluate((s) => window.api.scenes.save({ name: 'Loop probe', songIds: [], musicVolume: 0.8, currentIndex: 0,
+      ambience: [{ songId: s.id, volume: 0.6, playing: true }] }), song)
+    await page.evaluate((id) => window.api.scenes.markPlayed(id), scene.id)
+    const t0 = Date.now()
+    while (Date.now() - t0 < 90_000) { song = await getSong(); if (song?.localCopy) break; await sleep(500) }
+    if (!song?.localCopy) throw new Error('the app did not store the ambience within 90 s')
+    log(`setup: stored ${((Date.now() - t0) / 1000).toFixed(1)} s after the scene went on air: ${song.localCopy}`)
+    const fileB = resolve(RAW, 'ambience-stored.mkv')
+    await captureFor(fileB, LOOP_SEC * 3 + 4, async () => {
+      await sleep(500)
+      await page.evaluate((s) => window.api.ambience.play('amb1', s, 0.6), song)
+    })
+    await page.evaluate(() => window.api.ambience.stop('amb1'))
+    await sleep(1000)
+
+    const a = silencesAfterFirstSound(fileA)
+    const b = silencesAfterFirstSound(fileB)
+    const show = (r) => (r.gaps.length ? r.gaps.map((g) => `${g.ms.toFixed(0)} ms at ${g.at.toFixed(1)} s`).join(', ') : 'none')
+    console.log(`\nAmbience loop point, a ${LOOP_SEC} s tone (silences over ${SILENCE_LIMIT_MS} ms after the first sound)`)
+    console.log(`streamed from the link (respawn): ${show(a)}`)
+    console.log(`stored copy, 3 loops (one ffmpeg):  ${show(b)}`)
+    const worst = Math.max(0, ...b.gaps.map((g) => g.ms))
+    console.log(`longest silence of the stored loop: ${worst.toFixed(0)} ms (limit ${SILENCE_LIMIT_MS} ms): ${worst <= SILENCE_LIMIT_MS ? 'OK' : 'FAIL'}`)
+    if (worst > SILENCE_LIMIT_MS) process.exitCode = 1
+  } finally {
+    server.close()
+  }
+}
+
 async function main() {
   const log = makeLog()
-  if (!LINK && !MUSIC) ensurePadFile(log)
+  if (!LINK && !MUSIC && !AMBIENCE) ensurePadFile(log)
   mkdirSync(RAW, { recursive: true })
   const lines = [] // { stage, id, ms }
   const outputs = [] // renderer: output and base latency in ms
@@ -499,6 +593,10 @@ async function main() {
     } else await acceptDisclaimer(page, log)
     if (MUSIC) {
       await runMusic(app, page, lines, log)
+      return
+    }
+    if (AMBIENCE) {
+      await runAmbience(app, page, log)
       return
     }
     if (LINK) {
