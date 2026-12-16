@@ -365,14 +365,18 @@ lookup at the same time. The stream's PCM joins exactly at the end of the head: 
 8 s of bytes, as both decodes are the same (P3a found the decode byte-identical). If the
 stream is not ready at 8 s, the input waits as a cold stream does today. The renderer sends
 the Up Next order on every queue change (add, drag, reorder, remove, play). This replaces the
-one-track `prefetch`, which keeps a yt-dlp and ffmpeg pair open. Decode runs in the background,
+one-track `prefetch`, which keeps a yt-dlp and ffmpeg pair open. Play on an item whose head job is running waits for it, up to 5 s (measured in the app: the
+lookup saves 2.8 to 3.2 s after its start, and a cold start repeats the same lookup). When the lookup is saved, the stream starts from it at
+once, even before the head is done. A failed job or a longer wait falls back to the cold start. Decode runs in the background,
 2 at a time. The decode processes exit after the head. Cap: 4 items, about 6 MB. Local files
 take the same path. Their start is a local ffmpeg spawn, so the head also hides that.
 Files:
 - src/main/bot/head-cache.ts — head decode, lookup cache, cap and eviction.
 - src/main/bot/Mixer.ts — an input that plays a head and then joins the stream at the head end.
 - src/main/bot/DiscordBot.ts — `play` uses the head; `setUpNext(songs)` replaces `prefetch`.
-- src/main/ipc/playback.ts, src/preload/index.ts, src/renderer/src/preview-api.js — the up-next IPC (the preview mock must match the preload).
+- src/main/ipc/playback.ts, src/preload/index.ts, src/renderer/preview-api.js — the up-next IPC (the preview mock must match the preload).
+- src/shared/ipc.ts — the `setUpNext` channel and its typed API (replaces `prefetch`).
+- tests/music-fade.test.ts — drop the "prefetched track" case: `DiscordBot.prefetch` no longer exists.
 - src/renderer/src/store.ts — send the Up Next order on every queue change.
 - tests/head-cache.test.ts — cap, eviction, lookup refresh, and an exact join (a sine across the join has no step).
 Size-exception: the IPC and its preview mock must land with the cache that uses them, and latency.mjs takes the probe fix.

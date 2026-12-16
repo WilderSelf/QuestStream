@@ -26,23 +26,29 @@ interface Rig {
   lookups: string[]
   now: { t: number }
   release: () => void
+  releaseLookup: () => void
   active: () => number
   peak: () => number
   done: () => void
 }
 
 /** A cache with fake lookup and decode. With `hold`, each decode waits until `release()`. */
-function rig(opts: { hold?: boolean; bytes?: number; maxBytes?: number; failLookup?: boolean; failDecode?: boolean } = {}): Rig {
+function rig(opts: { holdLookup?: boolean; hold?: boolean; bytes?: number; maxBytes?: number; failLookup?: boolean; failDecode?: boolean } = {}): Rig {
   const dir = mkdtempSync(join(tmpdir(), 'qs-heads-test-'))
   const now = { t: 1_000_000 }
   const decodes: string[] = []
   const lookups: string[] = []
   const waiting: Array<() => void> = []
+  const lookupWaiting: Array<() => void> = []
   let active = 0
   let peak = 0
   const cache = new HeadCache({
     mediaDir: '/media', dir, now: () => now.t, maxBytes: opts.maxBytes,
-    lookup: async (s) => { lookups.push(s.id); return !opts.failLookup },
+    lookup: async (s) => {
+      lookups.push(s.id)
+      if (opts.holdLookup) await new Promise<void>((r) => lookupWaiting.push(r))
+      return !opts.failLookup
+    },
     decode: async (s, info, signal) => {
       decodes.push(s.id)
       active++
@@ -57,6 +63,7 @@ function rig(opts: { hold?: boolean; bytes?: number; maxBytes?: number; failLook
   return {
     cache, decodes, lookups, now,
     release: () => { while (waiting.length) waiting.shift()!() },
+    releaseLookup: () => { while (lookupWaiting.length) lookupWaiting.shift()!() },
     active: () => active, peak: () => peak,
     done: () => { cache.dispose(); rmSync(dir, { recursive: true, force: true }) }
   }
@@ -213,6 +220,127 @@ test('dispose removes the saved lookups', async () => {
   c.dispose()
   assert.equal(existsSync(join(dir, 'h')), false)
   rmSync(dir, { recursive: true, force: true })
+})
+
+// ---------------------------------------------------------------- Play during a running job (ready)
+
+const tick = (ms = 20): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+test('Play while the job runs waits for it and gets the head', async () => {
+  // A local file has no lookup: the head is the only thing to wait for.
+  let finish!: () => void
+  const c = new HeadCache({
+    mediaDir: '/media', stat: () => ({ mtimeMs: 1, size: 1 }),
+    decode: async () => { await new Promise<void>((r) => { finish = r }); return { pcm: Buffer.alloc(100, 2), complete: false } }
+  })
+  try {
+    const local = song('l', { sourceType: 'local', url: '/media/x.mp3' })
+    c.setOrder([local])
+    await tick()
+    const t0 = Date.now()
+    const got = c.ready(local, 2000)
+    await tick(60)
+    finish()
+    const res = await got
+    assert.ok(res?.head, 'the head')
+    assert.equal(res.head.pcm.length, 100)
+    assert.ok(Date.now() - t0 < 1000, 'ends when the head is ready, not at the bound')
+  } finally { c.dispose() }
+})
+
+test('Play with the lookup saved but no head yet streams from the lookup at once', async () => {
+  const r = rig({ holdLookup: true, hold: true })
+  try {
+    r.cache.setOrder([song('a')])
+    await tick()
+    const got = r.cache.ready(song('a'), 2000)
+    r.releaseLookup()
+    const t0 = Date.now()
+    const res = await got // the decode is held: this ends on the lookup alone
+    assert.ok(Date.now() - t0 < 500)
+    assert.equal(res?.head, undefined)
+    assert.ok(res?.infoJson, 'the saved lookup')
+    // A second Play now finds the lookup with no wait.
+    assert.ok((await r.cache.ready(song('a'), 2000))?.infoJson)
+    r.release()
+    await r.cache.idle()
+    assert.ok(r.cache.take(song('a')), 'the head still arrives for the next play')
+  } finally { r.done() }
+})
+
+test('Play falls back to a cold start when the job fails, when the wait ends, and when no job runs', async () => {
+  const failed = rig({ holdLookup: true, failLookup: true })
+  try {
+    failed.cache.setOrder([song('a')])
+    await tick()
+    const got = failed.cache.ready(song('a'), 2000)
+    failed.releaseLookup()
+    const t0 = Date.now()
+    assert.equal(await got, undefined)
+    assert.ok(Date.now() - t0 < 500, 'a failed job ends the wait at once')
+  } finally { failed.done() }
+  const slow = rig({ holdLookup: true })
+  try {
+    slow.cache.setOrder([song('a')])
+    await tick()
+    const t0 = Date.now()
+    assert.equal(await slow.cache.ready(song('a'), 60), undefined)
+    assert.ok(Date.now() - t0 >= 55, 'the wait is bounded by maxMs')
+  } finally { slow.done() }
+  const none = rig()
+  try {
+    assert.equal(await none.cache.ready(song('z'), 2000), undefined, 'no job')
+    assert.equal(await none.cache.ready(song('z', { url: 'file:///etc/passwd' }), 2000), undefined, 'not allowed')
+  } finally { none.done() }
+})
+
+test('Play does not wait for a job that still waits for a free slot', async () => {
+  const r = rig({ holdLookup: true })
+  try {
+    r.cache.setOrder(['a', 'b', 'c'].map((x) => song(x))) // a and b run, c is queued
+    await tick()
+    const t0 = Date.now()
+    assert.equal(await r.cache.ready(song('c'), 2000), undefined)
+    assert.ok(Date.now() - t0 < 200)
+  } finally { r.done() }
+})
+
+test('DiscordBot.play waits for the running job and passes the head to the input', async () => {
+  const { DiscordBot } = await import('../src/main/bot/DiscordBot.ts')
+  const bot = new DiscordBot('/media')
+  const added: Array<{ head?: unknown; infoJson?: string }> = []
+  const mixer = (bot as unknown as { mixer: Record<string, unknown> }).mixer
+  mixer.addInput = (_id: string, _s: Song, opts: { head?: unknown; infoJson?: string }) => { added.push(opts); return { setGain() {} } }
+  mixer.getInput = () => undefined
+  mixer.removeInput = () => {}
+  const head = { pcm: Buffer.alloc(8), complete: false, infoJson: '/x.json' }
+  const bin = bot as unknown as { heads: Record<string, unknown> }
+  const real = bin.heads
+  try {
+    // A job that ends 40 ms after Play: the input gets the head.
+    bin.heads = { ...real, take: () => undefined, ready: async () => { await tick(40); return { head } }, dispose: () => {} }
+    await bot.play(song('a'))
+    assert.equal(added[0].head && (added[0].head as { pcm: Buffer }).pcm, head.pcm)
+    assert.equal(added[0].infoJson, '/x.json')
+    // Only the lookup is ready: no head, but the saved lookup.
+    bin.heads = { ...real, take: () => undefined, ready: async () => ({ infoJson: '/y.json' }), dispose: () => {} }
+    await bot.play(song('b'))
+    assert.equal(added[1].head, undefined)
+    assert.equal(added[1].infoJson, '/y.json')
+    // The job fails or times out: a cold start, as before.
+    bin.heads = { ...real, take: () => undefined, ready: async () => undefined, dispose: () => {} }
+    await bot.play(song('c'))
+    assert.equal(added[2].head, undefined)
+    assert.equal(added[2].infoJson, undefined)
+    // A newer Play that came while this one waited wins.
+    bin.heads = { ...real, take: () => undefined, ready: async () => { await tick(40); return { head } }, dispose: () => {} }
+    const first = bot.play(song('d'))
+    await tick(5)
+    bin.heads = { ...real, take: () => undefined, ready: async () => undefined, dispose: () => {} }
+    await bot.play(song('e'))
+    await first
+    assert.equal(added.length, 4, 'the stale play added nothing')
+  } finally { bin.heads = real; bot.dispose() }
 })
 
 // ---------------------------------------------------------------- the join, with the real ffmpeg

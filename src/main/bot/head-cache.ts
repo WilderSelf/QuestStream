@@ -7,6 +7,7 @@ import { ytDlp, cookieArgs, FFMPEG, YT_CLIENT_ARGS, SPAWN_ENV } from './binaries
 import { padDecodeArgs } from './pad-cache'
 import { trackYtDlpChild } from './updater'
 import { isInMediaDir } from '../library/media'
+import { probeOn } from '../../shared/latency'
 import { BYTES_PER_SEC, streamFromLookupArgs } from './Mixer'
 import type { Song } from '../../shared/types'
 
@@ -160,7 +161,21 @@ interface Entry {
 interface Job {
   key: string
   abort: AbortController
+  /** queued: waits for a free slot. lookup and decode: processes run. */
+  phase: 'queued' | 'lookup' | 'decode'
+  /** The saved lookup, once it is on disk. */
+  info: string | null
+  /** Callbacks for `ready`: called when the lookup is saved and when the job ends. */
+  waiters: Set<() => void>
 }
+
+/**
+ * How long Play waits for a job that is running (ms). A cold start does the same lookup again, and it
+ * starts later than the job, so waiting is never slower than a cold start unless the lookup is stuck.
+ * Measured in the app: the lookup saves 2.8 to 3.2 s after the job starts (1.5 s in a quiet shell), and
+ * the stream from it gives its first byte 0.5 s later. 5 s is 1.6 times the longest lookup measured.
+ */
+export const READY_WAIT_MS = 5000
 
 /**
  * The start of the current track and of the next Up Next items, decoded to PCM and kept in
@@ -239,6 +254,38 @@ export class HeadCache {
     return e.head
   }
 
+  /**
+   * For Play: the head if it is ready. Else, when a job for this song is running, wait up to `maxMs`
+   * for its saved lookup or its head, whichever comes first. A saved lookup lets the stream start at
+   * once (about 0.8 s to the first byte) without a new lookup. Returns undefined when there is no
+   * job, the job waits for a slot, the job fails or the wait ends: the caller starts a cold stream.
+   */
+  async ready(song: Song, maxMs: number = READY_WAIT_MS): Promise<{ head?: Head; infoJson?: string } | undefined> {
+    if (!this.enabled) return undefined
+    const key = this.keyOf(song)
+    if (!key) return undefined
+    const now = (): { head?: Head; infoJson?: string } | undefined => {
+      const head = this.take(song)
+      if (head) return { head }
+      const info = this.jobs.get(key)?.info
+      return info ? { infoJson: info } : undefined
+    }
+    const got = now()
+    if (got) return got
+    const job = this.jobs.get(key)
+    if (!job || job.phase === 'queued') return undefined
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        job.waiters.delete(done)
+        resolve()
+      }
+      const timer = setTimeout(done, maxMs)
+      job.waiters.add(done)
+    })
+    return now()
+  }
+
   /** Set the Up Next order: current track first, then the next items. Starts jobs for the new ones. */
   setOrder(songs: readonly Song[]): void {
     if (!this.enabled) return
@@ -311,7 +358,7 @@ export class HeadCache {
   }
 
   private start(song: Song, key: string): void {
-    const job: Job = { key, abort: new AbortController() }
+    const job: Job = { key, abort: new AbortController(), phase: 'queued', info: null, waiters: new Set() }
     this.jobs.set(key, job)
     this.queue.push(() => void this.run(song, job))
     this.pump()
@@ -324,6 +371,10 @@ export class HeadCache {
     }
   }
 
+  private notify(job: Job): void {
+    for (const w of [...job.waiters]) w()
+  }
+
   private wait(job: Job): Promise<boolean> {
     return new Promise((resolve) => this.gate(() => resolve(!job.abort.signal.aborted)))
   }
@@ -332,8 +383,12 @@ export class HeadCache {
     const { signal } = job.abort
     let result: { pcm: Buffer; complete: boolean } | null = null
     let info: string | null = null
+    const t0 = Date.now()
+    const lap = (what: string): void => { if (probeOn()) console.log(`[heads] ${song.id} ${what} at ${Date.now() - t0} ms`) }
     try {
       if (await this.wait(job)) {
+        lap('start')
+        job.phase = 'lookup'
         if (song.sourceType !== 'local') {
           if (!this.dirMade) {
             mkdirSync(this.dir, { recursive: true, mode: 0o700 })
@@ -341,17 +396,25 @@ export class HeadCache {
           }
           info = this.lookupFile(job.key)
           const ok = await this.lookup(song, info, signal)
+          lap(`lookup ${ok ? 'saved' : 'failed'}`)
           if (!ok) info = null
-          else if (!(await this.wait(job))) {
-            rmSync(info, { force: true })
-            info = null
+          else {
+            job.info = info // Play can stream from it now
+            this.notify(job)
+            if (!(await this.wait(job))) {
+              rmSync(info, { force: true })
+              info = null
+              job.info = null
+            }
           }
         }
+        job.phase = 'decode'
         if ((song.sourceType === 'local' || info) && !signal.aborted) result = await this.decode(song, info, signal)
       }
     } catch {
       result = null
     }
+    lap(result ? 'head ready' : 'no head')
     this.running--
     // The job ran for a key that left the order meanwhile: drop the result.
     const wanted = !signal.aborted && this.order.some((o) => o.key === job.key) && this.enabled
@@ -359,6 +422,8 @@ export class HeadCache {
     if (wanted && result) this.store(job.key, song, result, info)
     else if (wanted) this.failedAt.set(job.key, this.now())
     if (!(wanted && result) && info) rmSync(info, { force: true })
+    job.info = null
+    this.notify(job) // after the store, so a waiter finds the head
     this.pump()
   }
 

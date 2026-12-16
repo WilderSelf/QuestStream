@@ -18,7 +18,7 @@ import {
 } from '@discordjs/voice'
 import { Mixer, FRAME_BYTES, clamp01, probeMixedIds } from './Mixer'
 import { PadCache } from './pad-cache'
-import { HeadCache } from './head-cache'
+import { HeadCache, type Head } from './head-cache'
 import { pickNextDelay, pickFromPool } from './random'
 import type {
   GuildInfo,
@@ -191,6 +191,7 @@ export class DiscordBot extends EventEmitter {
   private feed: MixFeed | null = null
   private readonly clock = new MixClock(() => this.mixTick())
   private disposed = false
+  private playSeq = 0 // each play() and stop() takes the next number, so a play that waited can tell it is stale
 
   private status: BotStatus = { state: 'disconnected' }
   private daveChecked = false // DAVE/E2EE dependency self-check runs once
@@ -543,14 +544,27 @@ export class DiscordBot extends EventEmitter {
       return
     }
     const immediate = seekSec > 0
+    // A head or a saved lookup, if the cache has one. A job that is running for this song is waited for, for
+    // up to READY_WAIT_MS: a cold start would repeat the lookup that the job is already doing.
+    const seq = ++this.playSeq
+    let head: Head | undefined
+    let infoJson: string | undefined
+    if (!immediate) {
+      head = this.heads.take(song)
+      if (!head) {
+        const r = await this.heads.ready(song)
+        if (seq !== this.playSeq) return // another play or a stop came while this one waited
+        head = r?.head
+        infoJson = r?.infoJson
+      }
+    }
     // Crossfade only when the old track is audible. From silence the new track starts at full level
     // after a short ramp, enough to stop a click. A seek keeps its immediate cut.
     const audible = this.musicAudible()
     const fade = immediate ? 0 : audible ? this.crossfadeMs : START_RAMP_MS
 
     // A saved head plays from memory at once, and the stream starts from the saved lookup at the same time.
-    const head = immediate ? undefined : this.heads.take(song)
-
+    // With a saved lookup and no head, the stream starts from the lookup and no new lookup is made.
     // An audible old track fades out. A paused, silent or still buffering one has nothing to fade,
     // and a paused input never advances, so a fade would never end: drop it at once.
     if (this.currentMusicId) this.mixer.removeInput(this.currentMusicId, audible ? fade : 0)
@@ -562,7 +576,7 @@ export class DiscordBot extends EventEmitter {
       seekSec,
       loop: false,
       head: head && { pcm: head.pcm, complete: head.complete },
-      infoJson: head?.infoJson ?? undefined,
+      infoJson: head?.infoJson ?? infoJson,
       onLookupFailed: () => this.heads.lookupFailed(song),
       spawnAfter: (fn) => this.afterFrame(fn),
       onEnd: () => this.handleMusicEnd(id, song.id),
@@ -596,6 +610,7 @@ export class DiscordBot extends EventEmitter {
   }
 
   stop(): void {
+    this.playSeq++
     if (this.currentMusicId) this.mixer?.removeInput(this.currentMusicId, 300)
     this.currentMusicId = null
     this.currentSong = null

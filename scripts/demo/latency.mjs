@@ -39,6 +39,9 @@ const PAD_FILE = resolve(MEDIA, 'latency-probe-pad.mp3')
 const LOAD = process.argv.includes('--load')
 const MUSIC = process.argv.includes('--music')
 const SELECT = process.argv.includes('--select')
+// Modes of --music, by how long after the drop Play is clicked: cold about 0.8 s, drop1 about 1 s, drop2 about 2 s, head 10 s (unit M3).
+const MODES = (process.argv.find((a) => a.startsWith('--modes='))?.slice(8) ?? 'cold,drop1,drop2,head').split(',')
+const EXTRA_WAIT_MS = { cold: 0, drop1: 300, drop2: 1300 } // after the drop and its 0.5 s animation
 const LOAD_MS = 60_000
 const LOAD_PRESS_MS = 300
 const START_MS = 40 // the monitor's start buffer in src/renderer/src/pcm-player.ts
@@ -179,7 +182,9 @@ async function dragTo(page, from, to) {
   await page.mouse.down()
   for (let i = 1; i <= 12; i += 1) { await page.mouse.move(ax + ((bx - ax) * i) / 12, ay + ((by - ay) * i) / 12); await sleep(20) }
   await page.mouse.up()
+  const up = Date.now() - 0
   await sleep(500) // the drop animation and the store update
+  return up
 }
 
 /** 50 ms RMS (dBFS) of a mono s16 capture, one value per 10 ms hop. Window k starts at k * 10 ms. */
@@ -267,7 +272,7 @@ function analyseMusic(file, clicks) {
 }
 
 /** Drive one start. mode is 'cold' or 'head'. Returns the wall time of the click on B's Play button. */
-async function musicRun(app, page, mode, log, kids) {
+async function musicRun(app, page, mode, log, kids, drops) {
   const A = track('ale')
   const B = track('tavern')
   const lib = (c) => page.locator('.row.song', { hasText: c.match }).first()
@@ -280,15 +285,17 @@ async function musicRun(app, page, mode, log, kids) {
   await dragTo(page, lib(A), queue)
   await page.getByRole('button', { name: /^Play .*Ale and Anecdotes/i }).click()
   await page.waitForFunction(() => document.querySelector('.np-info .a')?.textContent?.includes('Streaming to voice'), null, { polling: 100, timeout: 60_000 })
+  // A's own head job may still run: wait until it ends, so only A's stream is counted.
+  for (let i = 0; i < 100 && ((await app.evaluate(() => globalThis.__QS_HEADS?.().jobs ?? 0)) > 0); i += 1) await sleep(100)
   await sleep(3000)
   const kidsA = await childCount(app) // A's own yt-dlp and ffmpeg
-  if (mode === 'cold') {
-    // Silence A first, so Play can come about 1 s after the drop: the head of B (a lookup of 1.1-1.4 s, then a decode) is not ready.
+  if (mode !== 'head') {
+    // Silence A first, so Play can come soon after the drop: the head of B (a lookup of 1.1-1.4 s, then a decode) is not ready yet.
     await page.evaluate(() => window.api.player.pause())
     await sleep(1500)
   }
   // Track B: drag it from the library into Up Next while A plays.
-  await dragTo(page, lib(B), queue)
+  const dropAt = await dragTo(page, lib(B), queue)
   const row = page.locator('.queue-item', { hasText: B.match })
   await row.waitFor({ timeout: 5000 })
   if (mode === 'head') {
@@ -300,6 +307,7 @@ async function musicRun(app, page, mode, log, kids) {
     await page.evaluate(() => window.api.player.pause())
     await sleep(1500)
   }
+  if (mode !== 'head') await sleep(EXTRA_WAIT_MS[mode])
   const btn = page.getByRole('button', { name: /^Play .*Dwarven Tavern/i })
   const box = await btn.boundingBox()
   if (!box) throw new Error('B Play button has no box')
@@ -309,7 +317,8 @@ async function musicRun(app, page, mode, log, kids) {
   await sleep(200)
   const t0 = Date.now()
   await page.mouse.click(x, y)
-  log(`music ${mode}: clicked Play on B`)
+  drops.push(t0 - dropAt)
+  log(`music ${mode}: clicked Play on B, ${t0 - dropAt} ms after the drop`)
   await sleep(MUSIC_TAIL_MS)
   return t0
 }
@@ -384,11 +393,12 @@ async function runMusic(app, page, lines, log) {
   ff.stderr.on('data', (d) => { err += d })
   for (let i = 0; i < 100 && !/size=|time=/.test(err); i += 1) await sleep(50)
   if (!/size=|time=/.test(err)) throw new Error(`audio capture did not start:\n${err}`)
-  const plan = [...Array(MUSIC_RUNS).fill('cold'), ...Array(MUSIC_RUNS).fill('head')]
+  const plan = MODES.flatMap((m) => Array(MUSIC_RUNS).fill(m))
+  const drops = [] // ms from the drop to the Play click, per run
   const clicks = []
   const kids = [] // per head run: yt-dlp and ffmpeg children before the drop (A only) and after the head of B is ready
   try {
-    for (const mode of plan) clicks.push(await musicRun(app, page, mode, log, kids))
+    for (const mode of plan) clicks.push(await musicRun(app, page, mode, log, kids, drops))
   } catch (e) {
     await page.screenshot({ path: resolve(RAW, 'latency-music-fail.png') }).catch(() => {}) // app window only
     throw e
@@ -396,7 +406,7 @@ async function runMusic(app, page, lines, log) {
     await new Promise((res) => { ff.on('close', res); ff.stdin.write('q') })
   }
   const res = analyseMusic(file, clicks)
-  const out = { cold: [], head: [] }
+  const out = Object.fromEntries(MODES.map((m) => [m, []]))
   const stages = ['trigger', 'spawn', 'byte', 'mixed', 'sent', 'worklet', 'speaker']
   plan.forEach((mode, i) => {
     const t = clicks[i]
@@ -409,42 +419,46 @@ async function runMusic(app, page, lines, log) {
     if (!wl || !sp) throw new Error(`run ${i + 1}: the speaker worklet marked no sound after the click`)
     st.worklet = wl.ms - t
     st.speaker = sp.ms - t
-    out[mode].push({ ...res[i], app: res[i].first - lead.first, appAudible: res[i].audible - lead.audible, appPeak: res[i].peak - lead.peak, st })
+    out[mode].push({ ...res[i], drop: drops[i], app: res[i].first - lead.first, appAudible: res[i].audible - lead.audible, appPeak: res[i].peak - lead.peak, st })
   })
   console.log('\nMusic start, click on Play in Up Next to sound (ms). capture = as heard. app = capture minus the clip lead.')
   console.log('mode         run  capture first  capture audible  app first  app audible  level dBFS')
-  for (const mode of ['cold', 'head']) {
+  for (const mode of MODES) {
     out[mode].forEach((r, i) => console.log(`${mode.padEnd(12)} ${String(i + 1).padStart(3)} ${r.first.toFixed(0).padStart(14)} ${r.audible.toFixed(0).padStart(16)} ${r.app.toFixed(0).padStart(10)} ${r.appAudible.toFixed(0).padStart(12)} ${r.level.toFixed(1).padStart(11)}`))
   }
   console.log(`\nmedian of ${MUSIC_RUNS}   capture first  capture audible  app first  app audible`)
-  for (const mode of ['cold', 'head']) {
+  for (const mode of MODES) {
     const m = (k) => median(out[mode].map((r) => r[k])).toFixed(0)
     console.log(`${mode.padEnd(12)} ${m('first').padStart(14)} ${m('audible').padStart(16)} ${m('app').padStart(10)} ${m('appAudible').padStart(12)}`)
   }
   // The speaker stage marks the first sample over -60 dBFS in the mix, and the clip's own quiet start is part of it. So the clip lead comes off both sides.
   console.log(`\nclip lead, first sample over -60 dBFS: ${lead.peak.toFixed(0)} ms. The same detector runs on the capture (peak) and in the speaker worklet.`)
   console.log('mode         run  capture peak  speaker  app (capture peak - lead)  app (speaker - lead)')
-  for (const mode of ['cold', 'head']) {
+  for (const mode of MODES) {
     out[mode].forEach((r, i) => console.log(`${mode.padEnd(12)} ${String(i + 1).padStart(3)} ${r.peak.toFixed(0).padStart(13)} ${r.st.speaker.toFixed(0).padStart(8)} ${r.appPeak.toFixed(0).padStart(26)} ${(r.st.speaker - lead.peak).toFixed(0).padStart(20)}`))
   }
   console.log('\nprobe stages, median ms from the click (mark in the main process and the renderer; negative = before the click)')
   console.log('mode         ' + stages.map((s) => s.padStart(9)).join(''))
-  for (const mode of ['cold', 'head']) {
+  for (const mode of MODES) {
     const cells = stages.map((s) => { const v = out[mode].map((r) => r.st[s]).filter((x) => x !== undefined); return (v.length ? median(v).toFixed(0) : 'n/a').padStart(9) })
     console.log(`${mode.padEnd(12)} ${cells.join('')}`)
   }
   // The old "first sound" window is late on a quiet start: a 50 ms RMS window needs more energy than one sample over the threshold.
-  console.log(`\nthe 50 ms RMS window finds the first sound ${median([...out.cold, ...out.head].map((r) => r.first - r.peak)).toFixed(0)} ms after the first sample over -60 dBFS (median of all runs). The clip's own RMS-versus-peak gap is ${(lead.first - lead.peak).toFixed(0)} ms.`)
+  console.log(`\nthe 50 ms RMS window finds the first sound ${median(Object.values(out).flat().map((r) => r.first - r.peak)).toFixed(0)} ms after the first sample over -60 dBFS (median of all runs). The clip's own RMS-versus-peak gap is ${(lead.first - lead.peak).toFixed(0)} ms.`)
   // The probe must agree with itself: the lead-corrected capture and the lead-corrected speaker stage are the same time.
-  for (const mode of ['cold', 'head']) {
+  for (const mode of MODES) {
     const diff = median(out[mode].map((r) => r.appPeak)) - median(out[mode].map((r) => r.st.speaker - lead.peak))
     console.log(`${mode}: app time from the capture minus app time from the speaker stage: ${diff.toFixed(0)} ms (limit ${AGREE_MS} ms): ${Math.abs(diff) <= AGREE_MS ? 'OK' : 'FAIL'}`)
     if (Math.abs(diff) > AGREE_MS) process.exitCode = 1
   }
   // The target (unit M3): with the head ready, the start is audible within 150 ms once the clip's own quiet start is taken off.
+  if (out.head) {
   const headAudible = median(out.head.map((r) => r.appAudible))
   console.log(`\nhead start, app audible (capture minus the clip lead) median ${headAudible.toFixed(0)} ms (limit ${HEAD_AUDIBLE_LIMIT_MS} ms): ${headAudible <= HEAD_AUDIBLE_LIMIT_MS ? 'OK' : 'FAIL'}`)
   if (headAudible > HEAD_AUDIBLE_LIMIT_MS) process.exitCode = 1
+  }
+  console.log('\nPlay click after the drop (ms), median: ' + MODES.map((m) => `${m} ${median(out[m].map((r) => r.drop)).toFixed(0)}`).join(', '))
+  if (!out.head) return
   // No process stays open for a queued item: with B ready in Up Next, the children are the same as with A alone.
   console.log('\nyt-dlp and ffmpeg children of the app, head runs: A playing alone / after the head of B is ready (10 s after the drop)')
   kids.forEach((k, i) => console.log(`head ${i + 1}: ${k.before} / ${k.after}   (cache: ${k.heads} heads, ${k.jobs} jobs)`))
@@ -462,6 +476,7 @@ async function main() {
   const outputs = [] // renderer: output and base latency in ms
   const onText = (text) => {
     for (const l of text.split('\n')) {
+      if (l.startsWith('[heads] ')) console.log(`${l} (wall ${Date.now() % 100000} ms)`)
       let m = /^\[probe\] (\w+) (\S+) ([\d.]+)$/.exec(l.trim())
       if (m) lines.push({ stage: m[1], id: m[2], ms: Number(m[3]) })
       m = /^\[probe\] latency \S+ output=([\d.]+) base=([\d.]+)$/.exec(l.trim())
