@@ -36,6 +36,43 @@ export const AUDIO_SHIFT_MS = Number(process.env.DEMO_AUDIO_SHIFT_MS ?? -32)
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+const SILENT_SINK = 'qs_rec'
+
+/**
+ * Silent recording. Unless `DEMO_SILENT=0`, load a null sink named `qs_rec` (or reuse one that
+ * exists), and point `DEMO_SINK` at it so the capture reads `qs_rec.monitor`. Returns
+ * `{ sink, env, close }`. `env` holds `PULSE_SINK` for the app. The default sink never changes.
+ * `close` unloads the module that this call loaded. It also runs on exit, SIGINT and SIGTERM.
+ * With `DEMO_SILENT=0` it loads nothing: `sink` is null and `env` is empty.
+ */
+export function silentSink() {
+  if (process.env.DEMO_SILENT === '0') return { sink: null, env: {}, close() {} }
+  const pactl = (...a) => execFileSync('pactl', a, { encoding: 'utf8' })
+  const exists = pactl('list', 'short', 'modules').split('\n').some((l) => l.includes(`sink_name=${SILENT_SINK}`))
+  let moduleId = null
+  if (!exists) {
+    moduleId = pactl('load-module', 'module-null-sink', `sink_name=${SILENT_SINK}`,
+      'sink_properties=device.description=QuestStream-recording').trim()
+  }
+  const previous = process.env.DEMO_SINK
+  process.env.DEMO_SINK = SILENT_SINK
+  let closed = false
+  const close = () => {
+    if (closed) return
+    closed = true
+    if (previous === undefined) delete process.env.DEMO_SINK
+    else process.env.DEMO_SINK = previous
+    if (moduleId) {
+      try { pactl('unload-module', moduleId) } catch { /* already gone */ }
+    }
+  }
+  process.on('exit', close)
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => { close(); process.exit(sig === 'SIGINT' ? 130 : 143) })
+  }
+  return { sink: SILENT_SINK, env: { PULSE_SINK: SILENT_SINK }, close }
+}
+
 /** The monitor of the default output, for example `alsa_output.pci-....analog-stereo.monitor`. */
 function monitorSource() {
   // DEMO_SINK names a sink to capture in place of the default, for example a null sink for a silent take.
@@ -142,9 +179,10 @@ async function main() {
   const log = makeLog()
   mkdirSync(RAW, { recursive: true })
   let app
+  const silent = silentSink()
   try {
-    log('launch: starting the built app in demo-out/profile')
-    const started = await launchDemoApp()
+    log(`launch: starting the built app in demo-out/profile (${silent.sink ? `silent, sink ${silent.sink}` : 'default sink'})`)
+    const started = await launchDemoApp({ env: { ...process.env, ...silent.env } })
     app = started.app
     const { page } = started
 
@@ -179,6 +217,7 @@ async function main() {
     return take
   } finally {
     await app?.close().catch(() => {})
+    silent.close()
   }
 }
 

@@ -44,8 +44,14 @@ functions off camera and `playShots` on camera.
 things as the driver, plus `ffmpeg`, `ffprobe` and `pactl` on the PATH and PipeWire or PulseAudio.
 
 1. Run `npm run build`.
-2. Silence every other app. The audio capture records the whole default output
-   (`pactl get-default-sink` plus `.monitor`), so a chat ping ends up in the reel.
+2. The scripts record silently. `silentSink()` in `record.mjs` loads a null sink named `qs_rec`
+   and starts the app with `PULSE_SINK=qs_rec`. The capture reads `qs_rec.monitor`. The speakers
+   stay quiet and no other app is in the reel. The helper reuses a `qs_rec` that exists. It
+   unloads its own module on exit, on error, on SIGINT and on SIGTERM. The default sink never
+   changes. Set `DEMO_SILENT=0` for the old path: the app plays to the default sink, the capture
+   reads `pactl get-default-sink` plus `.monitor`, and you must silence every other app.
+   `DEMO_SINK` still names a sink to capture. To check for a leftover module, run
+   `pactl list short modules | grep sink_name=qs_rec`.
 3. Run `npm run demo:record` with the sandbox off. It takes about 1.5 minutes.
 4. Check the result: `ffprobe demo-out/raw/desktop.mp4` shows one 1920x1080 h264 stream at
    30 fps and one aac stream, 55 to 75 s long.
