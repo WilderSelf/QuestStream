@@ -508,6 +508,8 @@ Depends: R1a
 | R1a | done | feat: record silently into a null sink (speakers -91 dB silent, -5 dB with DEMO_SILENT=0; latency speaker 110 ms vs capture 124 ms; 0 modules left after a normal run and after SIGINT at 20 s) |
 | R1a | ready-to-ship | subject "feat: record silently into a null sink"; body: null sink qs_rec, PULSE_SINK for the app, capture of qs_rec.monitor, DEMO_SILENT=0 keeps the old path; speakers -91 dB, latency exit 0, 0 modules left after SIGINT. resume: feat/silent-null-sink@d7f3c8a |
 | R1b | ready | fix: stop the latency capture on SIGINT — R1a finding 2026-12-15: SIGINT leaves the capture ffmpeg running until its 900 s cap |
+| R1a | shipped | 2026-12-15: merged as PR #58. |
+| R1b | done | fix: stop the latency capture on SIGINT (SIGINT at 20 s: 1 pulse capture left on main, 0 with the fix; normal run exit 0, speaker 110 ms vs capture 123 ms) |
 | R1 | todo | feat: re-shoot at 2560×1440 on monitor 1 |
 | T1 | todo | feat: add the theme showcase |
 | M1 | done | feat: add a music start probe |

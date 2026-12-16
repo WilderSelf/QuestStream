@@ -29,6 +29,19 @@ import { launchDemoApp, makeLog, acceptDisclaimer, DEMO_OUT, CLIPS } from './dri
 // crashed run left ffmpeg recording all desktop sound for hours (found 2026-12-15).
 const MAX_CAPTURE_SEC = 900
 
+// Each live pulse capture. A SIGINT or SIGTERM handler (Playwright's, or silentSink()'s) calls
+// process.exit, so the finally blocks that send 'q' never run. The exit handler stops the rest.
+const captures = new Set()
+process.on('exit', () => { for (const ff of captures) ff.kill('SIGTERM') })
+
+/** Start an ffmpeg pulse capture with these args. The exit handler kills it if it is still live. */
+function startCapture(args) {
+  const ff = spawn('ffmpeg', args, { stdio: ['pipe', 'ignore', 'pipe'] })
+  captures.add(ff)
+  ff.on('close', () => captures.delete(ff))
+  return ff
+}
+
 const REPO = resolve(DEMO_OUT, '..')
 const MEDIA = resolve(DEMO_OUT, 'media')
 const RAW = resolve(DEMO_OUT, 'raw')
@@ -396,8 +409,8 @@ async function runMusic(app, page, lines, log) {
   const lead = clipLead(track('tavern').url)
   console.log(`clip lead (decoded with the app's stream args): first sound ${lead.first} ms, audible ${lead.audible} ms, level ${lead.level.toFixed(1)} dBFS`)
   const file = resolve(RAW, 'latency-music.mkv')
-  const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-t', String(MAX_CAPTURE_SEC), '-i', monitorSource(),
-    '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', file], { stdio: ['pipe', 'ignore', 'pipe'] })
+  const ff = startCapture(['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-t', String(MAX_CAPTURE_SEC), '-i', monitorSource(),
+    '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', file])
   let err = ''
   ff.stderr.on('data', (d) => { err += d })
   for (let i = 0; i < 100 && !/size=|time=/.test(err); i += 1) await sleep(50)
@@ -483,8 +496,8 @@ const SILENCE_LIMIT_MS = 20
 
 /** Capture the default sink for `sec` seconds (the `-t` is on the input side, so it stops by itself). Returns the file. */
 async function captureFor(file, sec, during) {
-  const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-t', String(sec + 5), '-i', monitorSource(),
-    '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', file], { stdio: ['pipe', 'ignore', 'pipe'] })
+  const ff = startCapture(['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-t', String(sec + 5), '-i', monitorSource(),
+    '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', file])
   let err = ''
   ff.stderr.on('data', (d) => { err += d })
   for (let i = 0; i < 100 && !/size=|time=/.test(err); i += 1) await sleep(50)
@@ -645,8 +658,8 @@ async function main() {
     await sleep(GAP_MS + 1000)
 
     const file = resolve(RAW, 'latency-audio.mkv')
-    const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-t', String(MAX_CAPTURE_SEC), '-i', monitorSource(),
-      '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', file], { stdio: ['pipe', 'ignore', 'pipe'] })
+    const ff = startCapture(['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-t', String(MAX_CAPTURE_SEC), '-i', monitorSource(),
+      '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', file])
     let err = ''
     ff.stderr.on('data', (d) => { err += d })
     for (let i = 0; i < 100 && !/size=|time=/.test(err); i += 1) await sleep(50)
