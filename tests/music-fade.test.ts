@@ -43,16 +43,6 @@ test('from silence a track ramps in over 30 ms', async () => {
   } finally { r.bot.dispose() }
 })
 
-test('a prefetched track from silence ramps in over 30 ms', async () => {
-  const r = rig()
-  try {
-    r.bot.prefetch(song('b'))
-    await r.bot.play(song('b'))
-    const warm = r.inputs.get(r.added[0].id)!
-    assert.deepEqual(warm.gains, [[1, 30]])
-  } finally { r.bot.dispose() }
-})
-
 test('from a playing track it crossfades over the crossfade time', async () => {
   const r = rig()
   try {

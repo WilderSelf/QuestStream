@@ -1001,9 +1001,6 @@ export const useStore = create<State>((set, get) => ({
       q.splice(at, 0, ...items)
       return { queue: q }
     })
-    // If nothing is playing yet, warm up the top of the queue for an instant first play.
-    const q = get().queue
-    if (!get().currentUid && q[0]) void window.api.player.prefetch(q[0].song)
   },
 
   removeFromQueue: (uid) => {
@@ -1027,12 +1024,7 @@ export const useStore = create<State>((set, get) => ({
       })
     })),
 
-  selectQueueItem: (uid) => {
-    set({ selectedUid: uid })
-    // Warm up the selected track so hitting play is instant.
-    const item = get().queue.find((q) => q.uid === uid)
-    if (item && get().currentUid !== uid) void window.api.player.prefetch(item.song)
-  },
+  selectQueueItem: (uid) => set({ selectedUid: uid }),
 
   reorderQueue: (from, to) =>
     set((st) => {
@@ -1062,7 +1054,6 @@ export const useStore = create<State>((set, get) => ({
       selectedUid: items[0]?.uid ?? null,
       loadedPlaylistId: playlistId
     })
-    if (items[0]) void window.api.player.prefetch(items[0].song) // instant first play
   },
 
   playUid: async (uid) => {
@@ -1079,9 +1070,6 @@ export const useStore = create<State>((set, get) => ({
       get().notePlaybackFailure()
       get().showNotice(`Playback failed: ${(err as Error).message}`, 'error')
     }
-    // Warm up the next track so the upcoming crossfade/advance is instant.
-    const next = queue[idx + 1]
-    if (next) void window.api.player.prefetch(next.song)
   },
 
   togglePlayUid: async (uid) => {
@@ -1094,12 +1082,6 @@ export const useStore = create<State>((set, get) => ({
 
   seekTo: async (seconds) => {
     await window.api.player.seek(seconds)
-    // Seeking re-decodes the current track, which drops the warmed next-track input;
-    // re-prefetch it so the upcoming advance/crossfade stays instant.
-    const { queue, currentUid } = get()
-    const idx = queue.findIndex((q) => q.uid === currentUid)
-    const next = queue[idx + 1]
-    if (next) void window.api.player.prefetch(next.song)
   },
 
   playNext: async (auto = false) => {
@@ -1427,6 +1409,36 @@ export const useStore = create<State>((set, get) => ({
 
   selectChannel: (id) => set({ selectedChannelId: id })
 }))
+
+/** Most songs the main process keeps a head for (the cap in head-cache.ts). */
+const UP_NEXT_MAX = 4
+
+/**
+ * The songs the main process keeps the start of in memory: the playing track, the selected item,
+ * then the items after the playing one (from the top when nothing plays). At most UP_NEXT_MAX.
+ */
+export function upNextOrder(s: Pick<State, 'queue' | 'currentUid' | 'selectedUid'>): Song[] {
+  const cur = s.queue.findIndex((q) => q.uid === s.currentUid)
+  const picked: QueueItem[] = []
+  const add = (q: QueueItem | undefined): void => {
+    if (q && !picked.includes(q) && picked.length < UP_NEXT_MAX) picked.push(q)
+  }
+  add(s.queue[cur])
+  add(s.queue.find((q) => q.uid === s.selectedUid))
+  for (let i = cur + 1; i < s.queue.length && picked.length < UP_NEXT_MAX; i++) add(s.queue[i])
+  return picked.map((q) => q.song)
+}
+
+// Send the Up Next order on every change of the queue, the playing item or the selection (add,
+// drag, reorder, remove, play). The main process keeps a head in memory for each song.
+let lastUpNext = ''
+useStore.subscribe((s) => {
+  const songs = upNextOrder(s)
+  const key = songs.map((x) => `${x.id}|${x.url}|${x.effect ?? ''}`).join('\n')
+  if (key === lastUpNext) return
+  lastUpNext = key
+  void window.api.player.setUpNext(songs)
+})
 
 export const fmtTime = (sec: number): string => {
   if (!isFinite(sec) || sec < 0) sec = 0

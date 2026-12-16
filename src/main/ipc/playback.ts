@@ -21,7 +21,7 @@ export function registerPlaybackIpc(ctx: IpcContext): void {
 
   // ---- player ----
   handle(IPC.playerPlay, (_e, song: Song) => bot.play(song))
-  handle(IPC.playerPrefetch, (_e, song: Song) => bot.prefetch(song))
+  handle(IPC.playerSetUpNext, (_e, songs: Song[]) => bot.setUpNext(songs))
   handle(IPC.playerPause, () => bot.pause())
   handle(IPC.playerResume, () => bot.resume())
   handle(IPC.playerStop, () => bot.stop())

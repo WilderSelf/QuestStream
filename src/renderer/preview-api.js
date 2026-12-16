@@ -162,7 +162,7 @@
     },
     player: {
       play: ok,
-      prefetch: ok,
+      setUpNext: ok,
       pause: ok,
       resume: ok,
       stop: ok,
