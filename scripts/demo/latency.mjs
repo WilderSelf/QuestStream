@@ -380,7 +380,10 @@ async function main() {
     app.on('console', (m) => onText(m.text()))
     page.on('console', (m) => onText(m.text()))
     await page.evaluate(() => { globalThis.__QS_LATENCY_PROBE = true })
-    await acceptDisclaimer(page, log)
+    if (MUSIC) {
+      // A forced click: the stability check waits for animation frames, and a window that is not in front can stop them.
+      await page.getByRole('button', { name: 'Get started' }).click({ force: true, timeout: 10_000 }).catch(() => {})
+    } else await acceptDisclaimer(page, log)
     if (MUSIC) {
       await runMusic(app, page, lines, log)
       return
