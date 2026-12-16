@@ -17,8 +17,9 @@ import {
   launchDemoApp, acceptDisclaimer, importClips, buildScenes, makeLog
 } from './drive.mjs'
 import {
-  RAW, WIDTH, HEIGHT, sleep, startAudio, startVideo, mux, silentSink
+  RAW, WIDTH, HEIGHT, sleep, startAudio, startVideo, mux
 } from './record.mjs'
+import { silentSink } from './sink.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 // The frame SVG is 460x995. Its transparent screen hole is 412x915 at (24, 40).

@@ -22,7 +22,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { silentSink } from './record.mjs'
+import { silentSink } from './sink.mjs'
 import { launchDemoApp, makeLog, acceptDisclaimer, DEMO_OUT, CLIPS } from './drive.mjs'
 
 // A capture stops itself after this long, even if this script dies without cleanup. Without it, a
