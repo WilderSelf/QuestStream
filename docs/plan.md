@@ -438,4 +438,4 @@ Depends: M3
 | M1 | done | feat: add a music start probe |
 | M2 | done | fix: start music at full level from silence (prefetched start as heard 272–312 ms, was 616; the 150 ms target is not proven, the lead-corrected probe disagrees with itself, see M3) |
 | M3 | done | feat: keep the start of Up Next in memory (head start audible at 91 ms after the clip's own 220 ms lead, speaker mark 159 ms from click; cold 3117 ms) |
-| M4 | todo | feat: store and loop the ambience of the scene on air |
+| M4 | done | feat: store and loop the ambience of the scene on air (loop point silence 740 ms streamed, 60 ms local respawn, 0 ms stored; loudness 0.1 LU apart) |

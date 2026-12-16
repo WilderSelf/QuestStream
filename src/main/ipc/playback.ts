@@ -1,10 +1,11 @@
 import { IPC } from '../../shared/ipc'
 import type { Song } from '../../shared/types'
+import { playableSong } from '../library/pad-store'
 import type { IpcContext } from './context'
 
 /** Playback IPC: Discord connection/voice, the player, ambience layers, local monitor. */
 export function registerPlaybackIpc(ctx: IpcContext): void {
-  const { bot, config, handle } = ctx
+  const { bot, config, handle, store, mediaDir } = ctx
 
   // ---- discord ----
   // Never hand the raw token back to the renderer — only whether one is configured.
@@ -32,13 +33,15 @@ export function registerPlaybackIpc(ctx: IpcContext): void {
   handle(IPC.playerDuck, (_e, on: boolean) => bot.duck(on))
 
   // ---- ambience ----
+  // A layer plays from the stored copy of its link when there is one (unit M4). The library item is not changed.
+  const resolve = (song: Song): Song => playableSong(mediaDir, store.getSong(song.id) ?? song)
   handle(IPC.ambiencePlay, (_e, slotId: string, song: Song, volume: number) =>
-    bot.playAmbience(slotId, song, volume)
+    bot.playAmbience(slotId, resolve(song), volume, () => resolve(song))
   )
   handle(
     IPC.ambiencePlayRandom,
     (_e, slotId: string, songs: Song[], volume: number, minSec: number, maxSec: number) =>
-      bot.playRandomAmbience(slotId, songs, volume, minSec, maxSec)
+      bot.playRandomAmbience(slotId, Array.isArray(songs) ? songs.map(resolve) : songs, volume, minSec, maxSec)
   )
   handle(IPC.ambienceStop, (_e, slotId: string) => bot.stopAmbience(slotId))
   handle(IPC.ambienceSetVolume, (_e, slotId: string, volume: number) => bot.setAmbienceVolume(slotId, volume))

@@ -13,7 +13,7 @@ import type {
   YtDlpStatus
 } from '../../shared/types'
 import { copyIntoMedia, removeMedia, AUDIO_EXTS } from '../library/media'
-import { PadStore, playableSong } from '../library/pad-store'
+import { PadStore, playableSong, requestSceneAmbience } from '../library/pad-store'
 import { buildScenePack, buildPlaylistPack, validatePack, importPack } from '../library/packs'
 import { probe, extractTrack, type ResolvedTrack } from '../bot/ytdlp'
 import { toolStatus, setCookieArgs } from '../bot/binaries'
@@ -388,12 +388,12 @@ export function registerLibraryIpc(ctx: IpcContext): void {
     onFail: (song, reason) => {
       console.error('[pad-store] download failed for', song.url, reason)
       send(IPC.notice, {
-        message: `Could not store “${song.title}” for instant play. It will stream from its link instead.`,
+        message: `Could not store “${song.title}” on disk. It will stream from its link instead.`,
         kind: 'info'
       })
     },
     onStored: (song) => {
-      bot.warmPad(playableSong(mediaDir, song))
+      if (padSongIds().has(song.id)) bot.warmPad(playableSong(mediaDir, song)) // an ambience copy is no pad
       broadcastLibrary()
     }
   })
@@ -406,6 +406,11 @@ export function registerLibraryIpc(ctx: IpcContext): void {
   const warmScene = (sceneId: string): void => {
     const scene = store.view().scenes.find((s) => s.id === sceneId)
     for (const pad of scene?.pads ?? []) warmSong(pad.songId)
+  }
+  /** The scene went on air: store its link ambience for a loop with no gap. Only the scene on air is stored (unit M4). */
+  const storeSceneAmbience = (sceneId: string): void => {
+    const scene = store.view().scenes.find((s) => s.id === sceneId)
+    if (scene) requestSceneAmbience(padStore, scene, (id) => store.getSong(id))
   }
   /** Song ids that any pad, global or in a scene, still uses. */
   const padSongIds = (): Set<string> => {
@@ -474,6 +479,7 @@ export function registerLibraryIpc(ctx: IpcContext): void {
   handle(IPC.sceneMarkPlayed, (_e, id: string) => {
     store.markScenePlayed(id)
     warmScene(id) // the scene went live: its pads are decoded before the first press
+    storeSceneAmbience(id)
     broadcastLibrary() // the scene page shows "Last played" live
   })
 

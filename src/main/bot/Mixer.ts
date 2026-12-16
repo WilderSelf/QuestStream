@@ -99,6 +99,8 @@ interface InputOpts {
   spawnAfter?: (fn: () => void) => void
   /** The stream from `infoJson` failed before any sound, so the lookup is old or bad. */
   onLookupFailed?: () => void
+  /** A looping layer asks at each respawn for its song again. A link that got a stored copy meanwhile comes back as a local song (unit M4). */
+  refreshSong?: () => Song | undefined
 }
 
 /**
@@ -198,6 +200,7 @@ export class MixerInput implements MixSource {
   private head: Buffer | null = null // PCM that plays before the stream; the stream's first head.length bytes are dropped
   private headLen = 0
   private headPos = 0
+  private loopSec = 0 // length of one in-process loop, read from ffmpeg's own input report (0 = unknown)
   private skip = 0 // stream bytes still to drop at the start of this spawn
   private lastSeek = 0
   private probeMixed = false // latency probe: first mixed frame of this input already marked
@@ -211,7 +214,7 @@ export class MixerInput implements MixSource {
 
   constructor(
     readonly id: string,
-    readonly song: Song,
+    public song: Song, // only a looping layer changes it, from a link to its stored copy
     private readonly opts: InputOpts = {}
   ) {
     this.ramp = new GainRamp(opts.gain ?? 1)
@@ -280,16 +283,22 @@ export class MixerInput implements MixSource {
       )
     }
     if (ytdlp) trackYtDlpChild(ytdlp)
+    // A looping local file loops inside this one ffmpeg (unit M4): no respawn, so no gap at the loop point.
+    // The filter chain runs on across the loop point, so loudnorm does not restart.
+    const loopInProc = isLocal && !!this.opts.loop && seekSec === 0
     const ffArgs = [
+      ...(loopInProc ? ['-stream_loop', '-1'] : []),
       '-i', isLocal ? this.song.url : 'pipe:0',
       ...(seekSec > 0 ? ['-ss', String(seekSec)] : []),
       '-af', buildAfChain(this.song.effect),
       '-ar', String(SAMPLE_RATE),
       '-ac', String(CHANNELS),
       '-f', 's16le',
-      '-loglevel', 'error',
+      // The info level prints the input length. The level prefix lets the log below keep only real problems.
+      ...(loopInProc ? ['-hide_banner', '-loglevel', 'level+info'] : ['-loglevel', 'error']),
       'pipe:1'
     ]
+    this.loopSec = 0
     const ffmpeg = spawn(FFMPEG, ffArgs, { windowsHide: true, env: SPAWN_ENV })
     this.ytdlp = ytdlp
     this.ffmpeg = ffmpeg
@@ -317,7 +326,14 @@ export class MixerInput implements MixSource {
     }
     ffmpeg.on('error', (e) => console.error('[mixer:ffmpeg]', e.message))
     ffmpeg.stderr.on('data', (d) => {
-      const m = d.toString().trim()
+      const text = d.toString()
+      if (loopInProc) {
+        const dur = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/.exec(text)
+        if (dur && gen === this.gen) this.loopSec = Number(dur[1]) * 3600 + Number(dur[2]) * 60 + Number(dur[3])
+        for (const line of text.split('\n')) if (/^\[(warning|error|fatal|panic)\]/.test(line.trim())) console.error('[mixer:ffmpeg]', line.trim())
+        return
+      }
+      const m = text.trim()
       if (m) console.error('[mixer:ffmpeg]', m)
     })
 
@@ -476,7 +492,11 @@ export class MixerInput implements MixSource {
   }
 
   get positionSec(): number {
-    return (this.opts.seekSec ?? 0) + this.realBytes / BYTES_PER_SEC
+    const sec = this.realBytes / BYTES_PER_SEC
+    // An in-process loop never resets realBytes, so the position wraps at the loop length.
+    // The length comes from the input report (or the song's own length when ffmpeg gave none).
+    const len = this.loopSec || (this.opts.loop && this.song.sourceType === 'local' ? this.song.duration : 0)
+    return (this.opts.seekSec ?? 0) + (len > 0 && this.opts.loop ? sec % len : sec)
   }
 
   /** Pull exactly FRAME_BYTES, applying gain, summing into `out`. No-op once dead. */
@@ -493,7 +513,12 @@ export class MixerInput implements MixSource {
           if (this.cycleBytes > 0) this.emptyLoops = 0
           else this.emptyLoops++
           if (this.emptyLoops >= MAX_EMPTY_LOOPS) this.fail('looping source stopped producing audio')
-          else this.spawn(0) // seamless-ish restart for looping ambience
+          else {
+            // A link that was stored since the last spawn loops from its file now (in-process, no gap).
+            const next = this.opts.refreshSong?.()
+            if (next && next.sourceType === 'local' && this.song.sourceType !== 'local') this.song = next
+            this.spawn(0) // restart for a looping link; a local file loops inside ffmpeg and reaches here only after a failure
+          }
         } else {
           // natural end: emit once, then mark dead next cycle
           if (!this.ended) {
