@@ -283,7 +283,8 @@ async function musicRun(app, page, mode, log, kids, drops) {
   await sleep(500)
   // Track A: drag it in, press its Play, wait until it sounds.
   await dragTo(page, lib(A), queue)
-  await page.getByRole('button', { name: /^Play .*Ale and Anecdotes/i }).click()
+  // force: a demo window that is not in front stops animation frames, so the stability wait times out.
+  await page.getByRole('button', { name: /^Play .*Ale and Anecdotes/i }).click({ force: true })
   await page.waitForFunction(() => document.querySelector('.np-info .a')?.textContent?.includes('Streaming to voice'), null, { polling: 100, timeout: 60_000 })
   // A's own head job may still run: wait until it ends, so only A's stream is counted.
   for (let i = 0; i < 100 && ((await app.evaluate(() => globalThis.__QS_HEADS?.().jobs ?? 0)) > 0); i += 1) await sleep(100)

@@ -552,6 +552,9 @@ export class DiscordBot extends EventEmitter {
     if (!immediate) {
       head = this.heads.take(song)
       if (!head) {
+        // The wait can last seconds. With nothing audible, show "buffering" now, as a cold start does,
+        // so the click does not look ignored. An audible track keeps playing until this one is ready.
+        if (!this.musicAudible()) this.emitPlayerStatus('buffering')
         const r = await this.heads.ready(song)
         if (seq !== this.playSeq) return // another play or a stop came while this one waited
         head = r?.head

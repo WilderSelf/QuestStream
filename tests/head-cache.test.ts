@@ -343,6 +343,26 @@ test('DiscordBot.play waits for the running job and passes the head to the input
   } finally { bin.heads = real; bot.dispose() }
 })
 
+test('DiscordBot.play shows buffering at once while it waits, when nothing is audible', async () => {
+  const { DiscordBot } = await import('../src/main/bot/DiscordBot.ts')
+  const bot = new DiscordBot('/media')
+  const mixer = (bot as unknown as { mixer: Record<string, unknown> }).mixer
+  mixer.addInput = () => ({ setGain() {} })
+  mixer.getInput = () => undefined
+  mixer.removeInput = () => {}
+  const states: string[] = []
+  bot.on('playerStatus', (s: { state: string }) => states.push(s.state))
+  const bin = bot as unknown as { heads: Record<string, unknown> }
+  const real = bin.heads
+  try {
+    bin.heads = { ...real, take: () => undefined, ready: async () => { await tick(40); return undefined }, dispose: () => {} }
+    const p = bot.play(song('a'))
+    await tick(5)
+    assert.deepEqual(states, ['buffering'], 'the status says buffering before the wait ends')
+    await p
+  } finally { bin.heads = real; bot.dispose() }
+})
+
 // ---------------------------------------------------------------- the join, with the real ffmpeg
 
 const hasFfmpeg = spawnSync(FFMPEG, ['-version']).status === 0
