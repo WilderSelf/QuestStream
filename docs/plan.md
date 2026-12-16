@@ -544,3 +544,4 @@ Depends: R1
 | D5 | todo | feat: cut the reel |
 | R1b | shipped | 2026-12-16: merged as PR #59. |
 | R1 | done | feat: re-shoot at 2560×1440 on monitor 1 (bounds x=1920, y=0, 2560x1440, red on DP-2; desktop.mp4 and phone-desktop.mp4 2560x1440 30 fps with sound; sync +22.7/+15.1/+19.6 ms, silent shift -19, then +0.6 ms, red 198.6 ms on the 200 ms delay; PAD_DELAY 121/104/120/124 ms; 6 shot frames fill the app. Also fixed: the pad probe recorded the default sink, not qs_rec, and read 15907 ms. Phone window not placed: no fix needed, its clip is a 920x1990 page screencast) |
+| R1 | ready-to-ship | subject "feat: re-shoot at 2560×1440 on monitor 1"; body: XWayland window placed full screen on monitor 1 (bounds checked, red on DP-2), 2560x1440 30 fps capture, PAD_LIMIT_MS 150, pad probe records DEMO_SINK, silent shift -19 ms; sync +0.6 ms, pads 104–124 ms; new unit R1c. resume: feat/reshoot-1440@1f73e45 |
