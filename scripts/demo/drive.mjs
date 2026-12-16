@@ -81,11 +81,12 @@ export function cleanProfile() {
  */
 export async function launchDemoApp(launchOptions = {}) {
   cleanProfile()
+  // `launchOptions.env` (for example `PULSE_SINK` from silentSink) adds to the base env.
   const app = await electron.launch({
     args: [REPO, `--user-data-dir=${PROFILE}`],
     cwd: REPO, // the app finds yt-dlp and ffmpeg in <cwd>/bin
-    env: { ...process.env, XDG_CONFIG_HOME: XDG_HOME },
-    ...launchOptions
+    ...launchOptions,
+    env: { ...process.env, XDG_CONFIG_HOME: XDG_HOME, ...launchOptions.env }
   })
   const page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
@@ -460,9 +461,11 @@ export { acceptDisclaimer }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const log = makeLog()
   let app
+  // Dynamic import: record.mjs imports this file, so a static import would be a cycle.
+  const silent = (await import('./record.mjs')).silentSink()
   try {
     log('launch: starting the built app in demo-out/profile')
-    const started = await launchDemoApp()
+    const started = await launchDemoApp({ env: { ...process.env, ...silent.env } })
     app = started.app
     await runDemo({ app, page: started.page, log })
   } catch (err) {
@@ -470,5 +473,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exitCode = 1
   } finally {
     await app?.close().catch(() => {})
+    silent.close()
   }
 }

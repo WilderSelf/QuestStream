@@ -17,7 +17,7 @@ import {
   launchDemoApp, acceptDisclaimer, importClips, buildScenes, makeLog
 } from './drive.mjs'
 import {
-  RAW, WIDTH, HEIGHT, sleep, startAudio, startVideo, mux
+  RAW, WIDTH, HEIGHT, sleep, startAudio, startVideo, mux, silentSink
 } from './record.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -101,9 +101,10 @@ async function main() {
   mkdirSync(RAW, { recursive: true })
   let app
   let audio
+  const silent = silentSink()
   try {
     log('launch: starting the built app in demo-out/profile')
-    const started = await launchDemoApp()
+    const started = await launchDemoApp({ env: { ...process.env, ...silent.env } })
     app = started.app
     const { page } = started
 
@@ -182,6 +183,7 @@ async function main() {
   } finally {
     await audio?.stop().catch(() => {}) // a failed take must not leave ffmpeg recording
     await app?.close().catch(() => {})
+    silent.close()
   }
 }
 

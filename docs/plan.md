@@ -473,6 +473,23 @@ Risk: low
 Escalate if: the app's sound reaches the default sink while `PULSE_SINK` is set.
 Depends: none
 
+### R1b — fix: stop the latency capture on SIGINT
+Goal: a `latency.mjs` run stopped with SIGINT or SIGTERM stops its `ffmpeg` capture before the
+process exits. Today Playwright's SIGINT handler calls `process.exit(130)`, so the `finally`
+blocks that send `q` to the capture never run. The capture keeps recording until the
+`MAX_CAPTURE_SEC` cap (900 s). Found in R1a on 2026-12-15: two SIGINT runs at 20 s left two
+`ffmpeg -f pulse -t 900 -i qs_rec.monitor` processes. Kill each live capture from an `exit`
+handler, the same way `silentSink()` unloads its module. Keep the 900 s cap as a safety net.
+Files:
+- scripts/demo/latency.mjs — track each live capture and kill it on exit.
+Acceptance:
+- No capture is left — check: start `node scripts/demo/latency.mjs` with the sandbox off, send SIGINT at 20 s, wait 2 s, then `ps -eo args | grep -c '[f]fmpeg .*-f pulse'` prints 0 — red on: the code on main before this unit (prints 1).
+- A normal run still passes — check: `node scripts/demo/latency.mjs` exits 0 — red on: a capture killed before its analysis.
+Validate: workflow.json
+Risk: low
+Escalate if: the capture must also stop in `record.mjs` or `remote.mjs` for the same cause.
+Depends: R1a
+
 ## Status table
 | Unit | State | Commit subject |
 |------|-------|----------------|
@@ -488,7 +505,9 @@ Depends: none
 | P3b | done | feat: store link pads on disk at import |
 | P4 | skipped | docs: call out the remaining pad delay (target met: file pads 143–149 ms, link pads 139–154 ms, median 146) |
 | P4 | void | 2026-12-15: skipped, the target is met. `void` is the final state that /advance reads. |
-| R1a | todo | feat: record silently into a null sink |
+| R1a | done | feat: record silently into a null sink (speakers -91 dB silent, -5 dB with DEMO_SILENT=0; latency speaker 110 ms vs capture 124 ms; 0 modules left after a normal run and after SIGINT at 20 s) |
+| R1a | ready-to-ship | subject "feat: record silently into a null sink"; body: null sink qs_rec, PULSE_SINK for the app, capture of qs_rec.monitor, DEMO_SILENT=0 keeps the old path; speakers -91 dB, latency exit 0, 0 modules left after SIGINT. resume: feat/silent-null-sink@d7f3c8a |
+| R1b | ready | fix: stop the latency capture on SIGINT — R1a finding 2026-12-15: SIGINT leaves the capture ffmpeg running until its 900 s cap |
 | R1 | todo | feat: re-shoot at 2560×1440 on monitor 1 |
 | T1 | todo | feat: add the theme showcase |
 | M1 | done | feat: add a music start probe |

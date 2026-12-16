@@ -22,6 +22,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { silentSink } from './record.mjs'
 import { launchDemoApp, makeLog, acceptDisclaimer, DEMO_OUT, CLIPS } from './drive.mjs'
 
 // A capture stops itself after this long, even if this script dies without cleanup. Without it, a
@@ -580,8 +581,9 @@ async function main() {
     }
   }
   let app
+  const silent = silentSink()
   try {
-    const env = { ...process.env, XDG_CONFIG_HOME: resolve(DEMO_OUT, 'xdg-config'), QS_LATENCY_PROBE: '1' }
+    const env = { ...process.env, ...silent.env, XDG_CONFIG_HOME: resolve(DEMO_OUT, 'xdg-config'), QS_LATENCY_PROBE: '1' }
     const started = await launchDemoApp({ env })
     app = started.app
     const page = started.page
@@ -735,6 +737,7 @@ async function main() {
     process.exitCode = 1
   } finally {
     await app?.close().catch(() => {})
+    silent.close()
   }
 }
 
