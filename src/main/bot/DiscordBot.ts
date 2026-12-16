@@ -18,6 +18,7 @@ import {
 } from '@discordjs/voice'
 import { Mixer, FRAME_BYTES, clamp01, probeMixedIds } from './Mixer'
 import { PadCache } from './pad-cache'
+import { HeadCache } from './head-cache'
 import { pickNextDelay, pickFromPool } from './random'
 import type {
   GuildInfo,
@@ -29,7 +30,7 @@ import type {
   AppNotice
 } from '../../shared/types'
 import { DEFAULT_VOLUME } from '../../shared/constants'
-import { probeMark } from '../../shared/latency'
+import { probeMark, probeOn } from '../../shared/latency'
 import { nextPumpDelay, FRAME_MS } from './preview-clock'
 
 /** A pull this far behind its slot re-anchors the clock instead of bursting to catch up. */
@@ -186,6 +187,7 @@ export class DiscordBot extends EventEmitter {
   private resource: AudioResource | null = null
   private readonly mixer = new Mixer()
   private readonly pads: PadCache
+  private readonly heads: HeadCache
   private feed: MixFeed | null = null
   private readonly clock = new MixClock(() => this.mixTick())
   private disposed = false
@@ -199,7 +201,6 @@ export class DiscordBot extends EventEmitter {
   private musicCounter = 0
   private musicPaused = false
   private musicBuffering = false // true between play() of a cold track and its first PCM
-  private prefetched: { videoId: string; id: string } | null = null
   private crossfadeMs = DEFAULT_CROSSFADE_MS
   private nearEndFired = false
   private statusTimer: NodeJS.Timeout | null = null
@@ -222,6 +223,10 @@ export class DiscordBot extends EventEmitter {
   constructor(private readonly mediaDir: string) {
     super()
     this.pads = new PadCache({ mediaDir })
+    // A head starts its processes right after a mixed frame, so the spawn never delays a frame.
+    this.heads = new HeadCache({ mediaDir, gate: (fn) => this.afterFrame(fn) })
+    if (process.env.QS_HEAD_CACHE === '0') this.heads.enabled = false // test switch: every start is cold
+    if (probeOn()) (globalThis as { __QS_HEADS?: () => unknown }).__QS_HEADS = () => this.heads.stats
     if (process.env.QS_PAD_CACHE === '0') this.pads.enabled = false // test switch: always stream pads
     this.player = createAudioPlayer({
       behaviors: { noSubscriber: NoSubscriberBehavior.Play }
@@ -503,33 +508,12 @@ export class DiscordBot extends EventEmitter {
   }
 
   /**
-   * Buffer a track in the background (paused, silent) so a later play() of it is
-   * instant. The big start delay is yt-dlp's ~3s resolve; doing it ahead hides it.
+   * The Up Next order: the current track first, then the items after it. The main process keeps
+   * the first seconds of each as PCM, and the yt-dlp lookup of each link, so a later play() of
+   * one starts at once. The renderer sends this on every queue change.
    */
-  prefetch(song: Song): void {
-    if (!song?.videoId || !this.playable(song)) return
-    if (song.sourceType === 'local') return // local start is already instant — no warm-up needed
-    if (this.prefetched?.videoId === song.videoId) return // already warming this one
-    if (this.currentSong?.videoId === song.videoId) return // already playing it
-    this.clearPrefetch()
-    const id = `prefetch:${++this.musicCounter}`
-    const input = this.mixer.addInput(id, song, {
-      gain: 0,
-      loop: false,
-      // A speculative prefetch that fails just drops the warm-up — no user-facing error.
-      onError: () => {
-        if (this.prefetched?.id === id) this.prefetched = null
-      }
-    })
-    input.paused = true // buffer to the high-water mark without being mixed
-    this.prefetched = { videoId: song.videoId, id }
-  }
-
-  private clearPrefetch(): void {
-    if (this.prefetched) {
-      this.mixer.removeInput(this.prefetched.id, 0)
-      this.prefetched = null
-    }
+  setUpNext(songs: Song[]): void {
+    this.heads.setOrder(Array.isArray(songs) ? songs.filter((s) => this.playable(s)) : [])
   }
 
   /**
@@ -564,36 +548,26 @@ export class DiscordBot extends EventEmitter {
     const audible = this.musicAudible()
     const fade = immediate ? 0 : audible ? this.crossfadeMs : START_RAMP_MS
 
-    // Adopt a matching prefetched input (already buffered → instant start).
-    const warm =
-      !immediate && this.prefetched?.videoId === song.videoId
-        ? this.mixer.getInput(this.prefetched.id)
-        : null
+    // A saved head plays from memory at once, and the stream starts from the saved lookup at the same time.
+    const head = immediate ? undefined : this.heads.take(song)
 
     // An audible old track fades out. A paused, silent or still buffering one has nothing to fade,
     // and a paused input never advances, so a fade would never end: drop it at once.
     if (this.currentMusicId) this.mixer.removeInput(this.currentMusicId, audible ? fade : 0)
 
-    let id: string
-    if (warm) {
-      id = this.prefetched!.id
-      this.prefetched = null
-      warm.onEnd = () => this.handleMusicEnd(id, song.id)
-      warm.onError = (reason) => this.handleMusicError(id, song.id, reason)
-      warm.paused = false
-      warm.setGain(this.musicVolume, fade)
-    } else {
-      this.clearPrefetch() // playing something else → drop the stale warm-up
-      id = `music:${++this.musicCounter}`
-      this.mixer.addInput(id, song, {
-        gain: this.musicVolume,
-        fadeInMs: fade,
-        seekSec,
-        loop: false,
-        onEnd: () => this.handleMusicEnd(id, song.id),
-        onError: (reason) => this.handleMusicError(id, song.id, reason)
-      })
-    }
+    const id = `music:${++this.musicCounter}`
+    this.mixer.addInput(id, song, {
+      gain: this.musicVolume,
+      fadeInMs: fade,
+      seekSec,
+      loop: false,
+      head: head && { pcm: head.pcm, complete: head.complete },
+      infoJson: head?.infoJson ?? undefined,
+      onLookupFailed: () => this.heads.lookupFailed(song),
+      spawnAfter: (fn) => this.afterFrame(fn),
+      onEnd: () => this.handleMusicEnd(id, song.id),
+      onError: (reason) => this.handleMusicError(id, song.id, reason)
+    })
 
     probeMark('trigger', id) // latency probe: the music start is counted from here (no timing change)
     this.currentMusicId = id
@@ -601,11 +575,11 @@ export class DiscordBot extends EventEmitter {
     this.nearEndFired = false
     this.musicPaused = false
     if (this.ducked) this.applyMusicGain(fade) // a narration duck spanning a track change stays applied
-    // A prefetched track is already buffered → instant. A cold one takes ~3s to first
-    // PCM (yt-dlp resolve); report 'buffering' until audio actually flows (see tick()).
-    this.musicBuffering = !warm
+    // A track with a head plays at once. A cold one takes ~3s to first PCM (yt-dlp resolve);
+    // report 'buffering' until audio actually flows (see tick()).
+    this.musicBuffering = !head
     this.emitPlayerStatus(this.musicBuffering ? 'buffering' : 'playing')
-    console.log(`[player] ${this.musicBuffering ? 'buffering' : 'playing'}${warm ? ' (prefetched)' : ''}: ${song.title}`)
+    console.log(`[player] ${this.musicBuffering ? 'buffering' : 'playing'}${head ? ' (head in memory)' : ''}: ${song.title}`)
   }
 
   // Pause/resume the MUSIC channel only — ambience layers keep playing.
@@ -623,7 +597,6 @@ export class DiscordBot extends EventEmitter {
 
   stop(): void {
     if (this.currentMusicId) this.mixer?.removeInput(this.currentMusicId, 300)
-    this.clearPrefetch()
     this.currentMusicId = null
     this.currentSong = null
     this.nearEndFired = false
@@ -954,6 +927,7 @@ export class DiscordBot extends EventEmitter {
     this.player.stop(true)
     this.feed?.end()
     this.mixer.destroy()
+    this.heads.dispose()
     void this.disconnect()
   }
 }

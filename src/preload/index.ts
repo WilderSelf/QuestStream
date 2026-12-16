@@ -86,7 +86,7 @@ const api: RendererApi = {
   },
   player: {
     play: (song) => ipcRenderer.invoke(IPC.playerPlay, song),
-    prefetch: (song) => ipcRenderer.invoke(IPC.playerPrefetch, song),
+    setUpNext: (songs) => ipcRenderer.invoke(IPC.playerSetUpNext, songs),
     pause: () => ipcRenderer.invoke(IPC.playerPause),
     resume: () => ipcRenderer.invoke(IPC.playerResume),
     stop: () => ipcRenderer.invoke(IPC.playerStop),

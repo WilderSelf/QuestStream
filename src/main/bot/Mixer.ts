@@ -79,6 +79,11 @@ export function buildResolveAttempts(
   return list
 }
 
+/** yt-dlp args that stream the audio of a saved lookup to stdout. The head decode and the stream use the same ones. */
+export function streamFromLookupArgs(infoJson: string): string[] {
+  return ['--load-info-json', infoJson, '-f', 'bestaudio/best', '-o', '-', '--quiet', '--no-warnings', '--no-playlist']
+}
+
 interface InputOpts {
   gain?: number
   fadeInMs?: number
@@ -86,6 +91,14 @@ interface InputOpts {
   seekSec?: number
   onEnd?: () => void
   onError?: (reason: string) => void
+  /** The first seconds of the track as decoded PCM (unit M3). It plays at once. The stream joins at its end. */
+  head?: { pcm: Buffer; complete: boolean }
+  /** A saved yt-dlp lookup. The stream starts from it first, with the default fetch as the fallback. */
+  infoJson?: string
+  /** With a head, start the stream through this, so the spawn runs between two mixed frames. */
+  spawnAfter?: (fn: () => void) => void
+  /** The stream from `infoJson` failed before any sound, so the lookup is old or bad. */
+  onLookupFailed?: () => void
 }
 
 /**
@@ -97,6 +110,8 @@ interface InputOpts {
 interface ResolveAttempt {
   cookies: boolean
   client: string | null
+  /** Saved lookup: yt-dlp reads it with `--load-info-json` and does not look the video up again. */
+  info?: string
 }
 
 const PROBE = probeOn() // read once: the per-frame check must cost nothing when the probe is off
@@ -180,6 +195,10 @@ export class MixerInput implements MixSource {
   private cycleBytes = 0 // PCM produced by the current (re)spawn; resets each spawn
   private emptyLoops = 0 // consecutive loop respawns that produced nothing
   private gen = 0 // increments each (re)spawn; stale child handlers bail on mismatch
+  private head: Buffer | null = null // PCM that plays before the stream; the stream's first head.length bytes are dropped
+  private headLen = 0
+  private headPos = 0
+  private skip = 0 // stream bytes still to drop at the start of this spawn
   private lastSeek = 0
   private probeMixed = false // latency probe: first mixed frame of this input already marked
   private probeByte = false
@@ -199,7 +218,17 @@ export class MixerInput implements MixSource {
     this.onEnd = opts.onEnd
     this.onError = opts.onError
     this.attempts = buildResolveAttempts(song.sourceType, cookieArgs().length > 0)
-    this.spawn(opts.seekSec ?? 0)
+    if (opts.infoJson && song.sourceType !== 'local') this.attempts.unshift({ cookies: false, client: null, info: opts.infoJson })
+    if (opts.head && !opts.seekSec && !opts.loop) {
+      this.head = opts.head.pcm
+      this.headLen = opts.head.pcm.length
+    }
+    if (opts.head?.complete && this.head) this.closed = true // the head is the whole track: no stream
+    else if (this.head && opts.spawnAfter) {
+      // The head plays first. The spawn waits for the next mixed frame, so it cannot delay that frame.
+      this.closed = false
+      opts.spawnAfter(() => { if (!this.ended) this.spawn(0) })
+    } else this.spawn(opts.seekSec ?? 0)
     if (opts.fadeInMs && opts.fadeInMs > 0) this.setGain(opts.gain ?? 1, opts.fadeInMs)
   }
 
@@ -209,6 +238,7 @@ export class MixerInput implements MixSource {
     this.cycleBytes = 0
     this.realBytes = 0 // reset so a looping input's positionSec restarts each loop (no unbounded growth)
     this.lastSeek = seekSec
+    this.skip = this.headLen // the stream starts again at 0: its first headLen bytes are the head
     // Stale child processes (killed when we fall through to the next attempt) still emit
     // close/end; their handlers compare this captured gen and bail if we've moved on.
     const gen = ++this.gen
@@ -235,7 +265,9 @@ export class MixerInput implements MixSource {
         : YT_CLIENT_ARGS
       ytdlp = spawn(
         ytDlp(),
-        [
+        attempt.info
+          ? streamFromLookupArgs(attempt.info)
+          : [
           '-f', 'bestaudio/best',
           '-o', '-',
           '--quiet', '--no-warnings', '--no-playlist',
@@ -298,6 +330,15 @@ export class MixerInput implements MixSource {
       }
       this.gotData = true
       this.cycleBytes += chunk.length
+      // The first headLen bytes of the stream are the head, which already plays from memory: drop them.
+      if (this.skip > 0) {
+        if (chunk.length <= this.skip) {
+          this.skip -= chunk.length
+          return
+        }
+        chunk = chunk.subarray(this.skip)
+        this.skip = 0
+      }
       this.chunks.push(chunk)
       this.queued += chunk.length
       if (!this.flowPaused && this.queued >= HIGH_WATER) {
@@ -333,6 +374,7 @@ export class MixerInput implements MixSource {
    */
   private onResolveFailure(reason: string): void {
     if (this.ended) return
+    if (this.attempts[this.attemptIdx]?.info) this.opts.onLookupFailed?.() // the saved lookup is old or bad
     if (this.attemptIdx < this.attempts.length - 1) {
       this.attemptIdx++
       const next = this.attempts[this.attemptIdx]
@@ -390,23 +432,33 @@ export class MixerInput implements MixSource {
   }
 
   private take(n: number): Buffer {
-    if (this.queued === 0) return Buffer.alloc(0)
-    const out = Buffer.alloc(Math.min(n, this.queued))
+    const headLeft = this.head ? this.head.length - this.headPos : 0
+    const len = Math.min(n, headLeft + this.queued)
+    if (len === 0) return Buffer.alloc(0)
+    const out = Buffer.alloc(len)
     let off = 0
-    while (off < out.length && this.chunks.length) {
+    if (this.head && headLeft > 0) {
+      off = Math.min(headLeft, len)
+      this.head.copy(out, 0, this.headPos, this.headPos + off)
+      this.headPos += off
+      if (this.headPos >= this.head.length) this.head = null // the cache keeps its own copy of the reference
+    }
+    const fromStream = len - off
+    let got = 0
+    while (got < fromStream && this.chunks.length) {
       const c = this.chunks[0]
-      const need = out.length - off
+      const need = fromStream - got
       if (c.length <= need) {
-        c.copy(out, off)
-        off += c.length
+        c.copy(out, off + got)
+        got += c.length
         this.chunks.shift()
       } else {
-        c.copy(out, off, 0, need)
+        c.copy(out, off + got, 0, need)
         this.chunks[0] = c.subarray(need)
-        off += need
+        got += need
       }
     }
-    this.queued -= out.length
+    this.queued -= fromStream
     if (this.flowPaused && this.queued <= LOW_WATER) {
       this.flowPaused = false
       this.ffmpeg?.stdout.resume()

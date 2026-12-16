@@ -113,7 +113,7 @@ export const IPC = {
 
   // player
   playerPlay: 'player:play',
-  playerPrefetch: 'player:prefetch',
+  playerSetUpNext: 'player:setUpNext', // the Up Next order; the main process keeps the head of each track
   playerPause: 'player:pause',
   playerResume: 'player:resume',
   playerStop: 'player:stop',
@@ -261,7 +261,8 @@ export interface RendererApi {
   }
   player: {
     play(song: Song): Promise<void>
-    prefetch(song: Song): Promise<void>
+    /** Tell the main process the Up Next order: current track first. It keeps the start of each in memory. */
+    setUpNext(songs: Song[]): Promise<void>
     pause(): Promise<void>
     resume(): Promise<void>
     stop(): Promise<void>
