@@ -1,7 +1,7 @@
 // Record the demo with picture and sound. See scripts/demo/README.md.
 //
 // 1. Launch the built app in the demo profile and run the setup OFF camera (imports, scenes).
-// 2. Size the window to 1920x1080, start the audio capture, then start the page screencast.
+// 2. Size the window to 2560x1440, start the audio capture, then start the page screencast.
 //    The screencast only starts here, so the video holds the shot script and nothing else.
 // 3. Play the probe click and the shots, stop both captures.
 // 4. Mux the JPEG frames (constant 30 fps) and the audio into demo-out/raw/desktop.mp4.
@@ -27,12 +27,13 @@ export const AUDIO = resolve(RAW, 'audio.mkv')
 export const TAKE = resolve(RAW, 'take.json')
 export const OUTPUT = resolve(RAW, 'desktop.mp4')
 export const FPS = 30
-export const WIDTH = 1920
-export const HEIGHT = 1080
+export const WIDTH = 2560
+export const HEIGHT = 1440
 // Fixed audio correction, in milliseconds. Positive moves the sound later, negative earlier.
-// Set from the sync probe if it reads a steady offset (README, "Sync"). The default -32 is the
-// mean of three takes on 2026-12-15 (+28.6, +24.3, +41.8 ms, sound late).
-export const AUDIO_SHIFT_MS = Number(process.env.DEMO_AUDIO_SHIFT_MS ?? -32)
+// Set from the sync probe (README, "Sync"). Silent takes (null sink, 2560x1440): -19, the mean
+// of three takes on 2026-12-16 (+22.7, +15.1, +19.6 ms, sound late). DEMO_SILENT=0 (speakers,
+// 1920x1080): -32, the mean of three takes on 2026-12-15 (+28.6, +24.3, +41.8 ms).
+export const AUDIO_SHIFT_MS = Number(process.env.DEMO_AUDIO_SHIFT_MS ?? (process.env.DEMO_SILENT === '0' ? -32 : -19))
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -188,8 +189,7 @@ async function main() {
 
     // ---- off camera
     await acceptDisclaimer(page, log)
-    // The compositor caps the real window height (1000 px here), so set the page viewport.
-    // The screencast then captures exactly 1920x1080 of the app, whatever the window size.
+    // The window is full screen on monitor 1. Set the viewport so the screencast is exactly 2560x1440.
     await page.setViewportSize({ width: WIDTH, height: HEIGHT })
     await sleep(1000)
     const vp = await page.evaluate(() => [innerWidth, innerHeight])

@@ -53,7 +53,7 @@ things as the driver, plus `ffmpeg`, `ffprobe` and `pactl` on the PATH and PipeW
    `DEMO_SINK` still names a sink to capture. To check for a leftover module, run
    `pactl list short modules | grep sink_name=qs_rec`.
 3. Run `npm run demo:record` with the sandbox off. It takes about 1.5 minutes.
-4. Check the result: `ffprobe demo-out/raw/desktop.mp4` shows one 1920x1080 h264 stream at
+4. Check the result: `ffprobe demo-out/raw/desktop.mp4` shows one 2560x1440 h264 stream at
    30 fps and one aac stream, 55 to 75 s long.
 5. Check the sync: `node scripts/demo/sync-probe.mjs`. It exits 0 when the offset is 40 ms or less.
 
@@ -66,17 +66,24 @@ Playwright ffmpeg build that `playwright-core` does not download.
 ### What it captures
 - Picture: only the app page. The screencast gives JPEG frames with wall-clock times. The
   recorder joins them into a constant 30 fps video. It never records the desktop.
-- Window size: the compositor caps the real window height (1000 px here), so the recorder sets
-  the page viewport to 1920x1080 with `page.setViewportSize`. The picture is exactly 1080p.
+- Window size: the app runs under XWayland (`--ozone-platform=x11`), because Wayland does not
+  let an app place its window. `launchDemoApp` calls `setBounds` to put it full screen on
+  monitor 1 (HDMI-A-1, 2560x1440 at x=1920, y=0, from `kscreen-doctor -o`). It logs the bounds
+  and stops if they differ. The recorder sets the page viewport to 2560x1440. Old 1080p clips
+  go to `demo-out/raw-1080/`.
 - Sound: ffmpeg records the output monitor with wall-clock stamps. The mux cuts the audio so
   that its time zero is the first video frame.
 
 ### Sync
 The take starts with a 1 s quiet lead-in, then a probe: one white frame and a 100 ms beep
 (`probeBeep` in `drive.mjs`). `sync-probe.mjs` finds the first white frame (`signalstats`) and
-the beep (`silencedetect`, -60 dB) in the muxed file and prints the offset. Measured on this
-machine: +28.6 ms, inside one frame (33 ms). The mux needs no correction. `DEMO_AUDIO_SHIFT_MS`
-adds one, in milliseconds (negative moves the sound earlier).
+the beep (`silencedetect`, -60 dB) in the muxed file and prints the offset. Calibrate on the
+null sink: make one take and run the probe. If the offset is over 20 ms either way, make two
+more takes and set the mean as the default of `AUDIO_SHIFT_MS` in `record.mjs`. Then run
+`record.mjs --mux-only` and probe again. Measured on the null sink on 2026-12-16: +22.7, +15.1
+and +19.6 ms. The silent-mode default is -19 ms, and the probe then reads +0.6 ms. With
+`DEMO_SILENT=0` the default stays -32 ms. `DEMO_AUDIO_SHIFT_MS` overrides the default, in
+milliseconds (negative moves the sound earlier).
 To see the probe fail, run `DEMO_AUDIO_DELAY_MS=200 node scripts/demo/record.mjs --mux-only`
 and then the probe. It reads +230 ms and exits 1. `--mux-only` joins the last take again.
 D5 cuts the first 2.5 s (the probe lead-in) off the front of the take.
@@ -103,7 +110,7 @@ It needs the same things as `demo:record`.
 5. It records both windows from one time zero, taps the Tavern scene, the Dungeon scene and the
    sound button, and stops both at the same time.
 6. Output: `demo-out/raw/phone.mp4` (920x1990, silent) and `demo-out/raw/phone-desktop.mp4`
-   (1920x1080 with sound). Both clips have the same length, so D5 can show them side by side.
+   (2560x1440 with sound). Both clips have the same length, so D5 can show them side by side.
    The script prints the tap times from time zero.
 
 The tap is a short mouse press. A CDP touch tap in an Electron window gives `touchstart` and
@@ -136,12 +143,13 @@ Run `npm run build && npm run demo:latency` with the sound of other apps off.
 ## File pad delay
 `buildScenes` ends with `measurePadDelay`. Nothing else plays. It records the output monitor,
 presses key `1`, and finds the first sound with `silencedetect` (-60 dB). It prints
-`PAD_DELAY <ms>` and stops the run when the delay is over 300 ms. `DEMO_ALLOW_SLOW_PADS=1`
+`PAD_DELAY <ms>` and stops the run when the delay is over 150 ms (`PAD_LIMIT_MS`).
+`DEMO_ALLOW_SLOW_PADS=1`
 lets the take go on with a warning. The result is the key press to the first sound. It
 includes the capture latency (the sync probe reads the capture 3 to 40 ms late) and the 44 ms
-lead of the chains mp3. Measured on 2026-12-15: 356, 384, 407, 416, 397, 410, 398, 376 and
-368 ms. That is over the 300 ms limit. The pad is a file, so the rest is the app's own
-start-up of a one-shot.
+lead of the chains mp3. Measured on the null sink at 2560x1440 on 2026-12-16: 121, 104, 120 and 124 ms. That is
+inside the 150 ms limit. The probe records the monitor of `DEMO_SINK`, so on a silent take it
+hears the null sink.
 
 ## Cut the reel
 `npm run demo:cut` needs no GUI and no network. It needs `ffmpeg`, `ffprobe` and `fc-match`
