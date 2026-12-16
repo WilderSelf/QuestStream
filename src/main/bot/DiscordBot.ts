@@ -576,6 +576,7 @@ export class DiscordBot extends EventEmitter {
       })
     }
 
+    probeMark('trigger', id) // latency probe: the music start is counted from here (no timing change)
     this.currentMusicId = id
     this.currentSong = song
     this.nearEndFired = false

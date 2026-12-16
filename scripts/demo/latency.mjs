@@ -8,11 +8,18 @@
 // With --load the run first plays music and two ambience layers and presses key 1 every 300 ms for 60 s,
 // and prints the underruns and overflows of the speaker ring, the settled ring fill (exit 1 if it is over the start buffer by more than 20 ms) and the mixer pull gaps (exit 1 above 30 ms). Then it stops the sounds and measures as above.
 // With --link the pad is the chains clip imported by link as a Soundboard item (unit P3b). The script waits for the app to store the audio, then presses as above, 15 s apart because the whole 14 s clip plays.
+// With --music the script measures a music start the way a user does it (unit M1): while track A plays, it drags link
+// track B from the library into Up Next with the mouse, pauses A, and clicks B's Play button. It runs 5 cold starts (no select
+// before Play) and 5 prefetched starts (B selected 10 s before Play), and prints the first-sound and audible medians.
 // See scripts/demo/README.md. Exit code 0 when the speaker time (last stage plus output latency) and the capture agree within 40 ms.
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { launchDemoApp, makeLog, acceptDisclaimer, DEMO_OUT } from './drive.mjs'
+import { launchDemoApp, makeLog, acceptDisclaimer, DEMO_OUT, CLIPS } from './drive.mjs'
+
+// A capture stops itself after this long, even if this script dies without cleanup. Without it, a
+// crashed run left ffmpeg recording all desktop sound for hours (found 2026-12-15).
+const MAX_CAPTURE_SEC = 900
 
 const REPO = resolve(DEMO_OUT, '..')
 const MEDIA = resolve(DEMO_OUT, 'media')
@@ -28,6 +35,7 @@ const CHAINS_FILE = resolve(MEDIA, 'Horror Chains Rattle Sound Effect.mp3')
 // one sound starts. The probe pad is the first 2 s of it. It takes the same path in the app.
 const PAD_FILE = resolve(MEDIA, 'latency-probe-pad.mp3')
 const LOAD = process.argv.includes('--load')
+const MUSIC = process.argv.includes('--music')
 const LOAD_MS = 60_000
 const LOAD_PRESS_MS = 300
 const START_MS = 40 // the monitor's start buffer in src/renderer/src/pcm-player.ts
@@ -144,9 +152,214 @@ async function clockGap(app, page) {
   return Math.max(0, best)
 }
 
+
+// ---------------------------------------------------------------- --music (unit M1)
+
+const MUSIC_RUNS = 5 // per mode
+const PREFETCH_WAIT_MS = 10_000 // B is selected this long before Play in the prefetched mode
+const MUSIC_TAIL_MS = 12_000 // capture time kept after the click: covers a cold start plus the level 3 s later
+const WIN_MS = 50
+const AUDIBLE_DB = 10 // audible = within this many dB of the track's own level
+const FLOOR_DB = -60 // first sound = a window above this level
+const LEVEL_AFTER_MS = 3000 // the track's level is read this long after its first sound
+const LEVEL_SPAN_MS = 1000
+const track = (key) => CLIPS.find((c) => c.key === key)
+
+/** Pointer path with small steps, so dnd-kit's 5 px activation distance is met and the drop target sees the move. */
+async function dragTo(page, from, to) {
+  const a = await from.boundingBox()
+  const b = await to.boundingBox()
+  if (!a || !b) throw new Error('drag: source or target has no box')
+  const [ax, ay, bx, by] = [a.x + a.width / 2, a.y + a.height / 2, b.x + b.width / 2, b.y + b.height / 2]
+  await page.mouse.move(ax, ay)
+  await page.mouse.down()
+  for (let i = 1; i <= 12; i += 1) { await page.mouse.move(ax + ((bx - ax) * i) / 12, ay + ((by - ay) * i) / 12); await sleep(20) }
+  await page.mouse.up()
+  await sleep(500) // the drop animation and the store update
+}
+
+/** 50 ms RMS (dBFS) of a mono s16 capture, one value per 10 ms hop. Window k starts at k * 10 ms. */
+function levels(pcm) {
+  const n = pcm.length >> 1
+  const hop = 480
+  const win = (48 * WIN_MS)
+  const cum = new Float64Array(n + 1)
+  for (let i = 0; i < n; i += 1) { const v = pcm.readInt16LE(i * 2) / 32768; cum[i + 1] = cum[i] + v * v }
+  const db = []
+  for (let s = 0; s + win <= n; s += hop) db.push(10 * Math.log10(Math.max(1e-12, (cum[s + win] - cum[s]) / win)))
+  return db
+}
+
+/** First sound and audible window in a level list, scanning windows from..to. Returns window indexes and the track level. */
+function findOnset(db, from, to, label) {
+  let first = -1
+  for (let k = from; k < to; k += 1) if (db[k] > FLOOR_DB) { first = k; break }
+  if (first < 0) throw new Error(`${label}: no sound`)
+  // The track's level: mean power over a 1 s span, 3 s after its first sound.
+  const l0 = first + LEVEL_AFTER_MS / 10
+  const l1 = Math.min(db.length, l0 + LEVEL_SPAN_MS / 10)
+  if (l1 - l0 < LEVEL_SPAN_MS / 10 / 2) throw new Error(`${label}: the audio ends before the level span`)
+  const ref = 10 * Math.log10(db.slice(l0, l1).reduce((a, d) => a + 10 ** (d / 10), 0) / (l1 - l0))
+  if (ref < FLOOR_DB + 20) throw new Error(`${label}: the track is quiet at +3 s (${ref.toFixed(0)} dBFS)`)
+  let aud = -1
+  for (let k = first; k < to; k += 1) if (db[k] >= ref - AUDIBLE_DB) { aud = k; break }
+  if (aud < 0) throw new Error(`${label}: the sound never became audible (level ${ref.toFixed(1)} dBFS)`)
+  return { first, aud, ref }
+}
+
+/**
+ * The clip's own lead: decode its first seconds the way the app streams it (yt-dlp pipe, then ffmpeg with the same
+ * -af chain, 48 kHz stereo s16le) and find the first sound and audible windows. The app cannot play sound the clip does not hold.
+ */
+function clipLead(url) {
+  const src = readFileSync(resolve(REPO, 'src/main/bot/effects.ts'), 'utf8')
+  const af = /const LOUDNORM = '([^']+)'/.exec(src)?.[1]
+  if (!af) throw new Error('LOUDNORM not found in src/main/bot/effects.ts')
+  let ff
+  for (let attempt = 0; attempt < 3; attempt += 1) { // YouTube sometimes answers 403 once
+    ff = spawnSync('sh', ['-c', '"$0" -f bestaudio/best -o - --quiet --no-warnings --no-playlist -- "$1" | "$2" -i pipe:0 -t 12 -af "$3" -ar 48000 -ac 2 -f s16le -loglevel error pipe:1',
+    resolve(REPO, 'bin/yt-dlp'), url, resolve(REPO, 'bin/ffmpeg'), af], { maxBuffer: 1 << 28 })
+    if (ff.status === 0) break
+  }
+  if (ff.status !== 0) throw new Error(`lead decode failed: ${ff.stderr}`)
+  const mono = Buffer.alloc(ff.stdout.length / 2)
+  for (let i = 0; i < mono.length / 2; i += 1) mono.writeInt16LE(Math.round((ff.stdout.readInt16LE(i * 4) + ff.stdout.readInt16LE(i * 4 + 2)) / 2), i * 2)
+  const o = findOnset(levels(mono), 0, Infinity, url)
+  return { first: o.first * 10, audible: o.aud * 10, level: o.ref }
+}
+
+/** Read the capture, and for each click return first-sound and audible times in ms from the click. */
+function analyseMusic(file, clicks) {
+  const start = Number(JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-of', 'json', '-show_entries', 'stream=start_time', file],
+    { encoding: 'utf8' })).streams[0].start_time)
+  if (start < 1e6) throw new Error(`capture clock is not wall-clock (start_time ${start}); cannot compare`)
+  const raw = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', file, '-ac', '1', '-f', 's16le', '-'],
+    { maxBuffer: 1 << 30 })
+  if (raw.status !== 0) throw new Error(`ffmpeg decode of the capture failed: ${raw.stderr}`)
+  const db = levels(raw.stdout)
+  const at = (wallMs) => Math.round((wallMs - start * 1000) / 10) // window index at a wall time
+  return clicks.map((t0, i) => {
+    const from = Math.max(0, at(t0 - 50))
+    const to = Math.min(db.length, at(t0 + MUSIC_TAIL_MS))
+    // The capture is the whole output. Another app (or a track that did not pause) would give a false first sound.
+    const before = db.slice(Math.max(0, at(t0 - 1000)), from)
+    if (before.some((d) => d > FLOOR_DB)) throw new Error(`run ${i + 1}: sound before the click (peak window ${Math.max(...before).toFixed(0)} dBFS): another app is playing, or the old track did not pause`)
+    const { first, aud, ref } = findOnset(db, from, to, `run ${i + 1}`)
+    return { first: (start * 1000 + first * 10) - t0, audible: (start * 1000 + aud * 10) - t0, level: ref }
+  })
+}
+
+/** Drive one start. mode is 'cold' or 'prefetched'. Returns the wall time of the click on B's Play button. */
+async function musicRun(page, mode, log) {
+  const A = track('ale')
+  const B = track('tavern')
+  const lib = (c) => page.locator('.row.song', { hasText: c.match }).first()
+  const queue = page.locator('.pane-body').filter({ has: page.locator('.queue-item, .empty-hint') }).first()
+  // A clean start: clear Up Next (this stops the player and drops any prefetch).
+  const clear = page.getByRole('button', { name: 'Clear queue' })
+  if (await clear.isEnabled()) await clear.click()
+  await sleep(500)
+  // Track A: drag it in, press its Play, wait until it sounds.
+  await dragTo(page, lib(A), queue)
+  await page.getByRole('button', { name: /^Play .*Ale and Anecdotes/i }).click()
+  await page.waitForFunction(() => document.querySelector('.np-info .a')?.textContent?.includes('Streaming to voice'), null, { polling: 100, timeout: 60_000 })
+  await sleep(3000)
+  // Track B: drag it from the library into Up Next while A plays.
+  await dragTo(page, lib(B), queue)
+  const row = page.locator('.queue-item', { hasText: B.match })
+  await row.waitFor({ timeout: 5000 })
+  if (mode === 'prefetched') {
+    await row.locator('.title, .meta').first().click() // select the row (not its Play button): the app prefetches it
+    await sleep(PREFETCH_WAIT_MS)
+  } else {
+    await sleep(2000)
+  }
+  // Silence A so B's first sound can be heard in the capture. Pause keeps B's prefetch.
+  await page.evaluate(() => window.api.player.pause())
+  await sleep(1500)
+  const btn = page.getByRole('button', { name: /^Play .*Dwarven Tavern/i })
+  const box = await btn.boundingBox()
+  if (!box) throw new Error('B Play button has no box')
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await sleep(200)
+  const t0 = Date.now()
+  await page.mouse.click(x, y)
+  log(`music ${mode}: clicked Play on B`)
+  await sleep(MUSIC_TAIL_MS)
+  return t0
+}
+
+async function runMusic(app, page, lines, log) {
+  page.on('dialog', (d) => void d.accept()) // "Clear the queue?"
+  for (const key of ['ale', 'tavern']) {
+    const c = track(key)
+    const r = await page.evaluate((u) => window.api.library.addUrl(u, { kind: 'track' }), c.url)
+    if (!r.ok) throw new Error(`import of ${key} failed: ${JSON.stringify(r)}`)
+  }
+  const t0 = Date.now()
+  while (Date.now() - t0 < 240_000) {
+    const n = await page.evaluate(() => window.api.library.get().then((l) => l.songs.filter((s) => /Ale and Anecdotes|Dwarven Tavern/i.test(s.title)).length))
+    if (n >= 2) break
+    await sleep(1000)
+  }
+  log('music: both tracks are in the library')
+  await page.locator('.row.song', { hasText: track('tavern').match }).first().waitFor({ timeout: 10_000 })
+  await sleep(1500) // let the list settle after the import toasts
+  const gap = await clockGap(app, page)
+  log(`clock: main and renderer wall clocks differ by ${gap.toFixed(1)} ms (limit 5 ms)`)
+  if (gap > 5) throw new Error(`the renderer and main clocks differ by ${gap.toFixed(1)} ms`)
+  const lead = clipLead(track('tavern').url)
+  console.log(`clip lead (decoded with the app's stream args): first sound ${lead.first} ms, audible ${lead.audible} ms, level ${lead.level.toFixed(1)} dBFS`)
+  const file = resolve(RAW, 'latency-music.mkv')
+  const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-t', String(MAX_CAPTURE_SEC), '-i', monitorSource(),
+    '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', file], { stdio: ['pipe', 'ignore', 'pipe'] })
+  let err = ''
+  ff.stderr.on('data', (d) => { err += d })
+  for (let i = 0; i < 100 && !/size=|time=/.test(err); i += 1) await sleep(50)
+  if (!/size=|time=/.test(err)) throw new Error(`audio capture did not start:\n${err}`)
+  const plan = [...Array(MUSIC_RUNS).fill('cold'), ...Array(MUSIC_RUNS).fill('prefetched')]
+  const clicks = []
+  try {
+    for (const mode of plan) clicks.push(await musicRun(page, mode, log))
+  } catch (e) {
+    await page.screenshot({ path: resolve(RAW, 'latency-music-fail.png') }).catch(() => {}) // app window only
+    throw e
+  } finally {
+    await new Promise((res) => { ff.on('close', res); ff.stdin.write('q') })
+  }
+  const res = analyseMusic(file, clicks)
+  const out = { cold: [], prefetched: [] }
+  const stages = ['trigger', 'spawn', 'byte', 'mixed', 'sent']
+  plan.forEach((mode, i) => {
+    const t = clicks[i]
+    const trig = lines.find((l) => l.stage === 'trigger' && l.ms >= t - 50 && /^(music|prefetch):/.test(l.id))
+    const st = {}
+    if (trig) for (const s of stages) { const l = lines.find((x) => x.stage === s && x.id === trig.id); if (l) st[s] = l.ms - t }
+    out[mode].push({ ...res[i], app: res[i].first - lead.first, appAudible: res[i].audible - lead.audible, st })
+  })
+  console.log('\nMusic start, click on Play in Up Next to sound (ms). capture = as heard. app = capture minus the clip lead.')
+  console.log('mode         run  capture first  capture audible  app first  app audible  level dBFS')
+  for (const mode of ['cold', 'prefetched']) {
+    out[mode].forEach((r, i) => console.log(`${mode.padEnd(12)} ${String(i + 1).padStart(3)} ${r.first.toFixed(0).padStart(14)} ${r.audible.toFixed(0).padStart(16)} ${r.app.toFixed(0).padStart(10)} ${r.appAudible.toFixed(0).padStart(12)} ${r.level.toFixed(1).padStart(11)}`))
+  }
+  console.log(`\nmedian of ${MUSIC_RUNS}   capture first  capture audible  app first  app audible`)
+  for (const mode of ['cold', 'prefetched']) {
+    const m = (k) => median(out[mode].map((r) => r[k])).toFixed(0)
+    console.log(`${mode.padEnd(12)} ${m('first').padStart(14)} ${m('audible').padStart(16)} ${m('app').padStart(10)} ${m('appAudible').padStart(12)}`)
+  }
+  console.log('\nprobe stages, median ms from the click (mark in the main process; negative = before the click)')
+  console.log('mode         ' + stages.map((s) => s.padStart(9)).join(''))
+  for (const mode of ['cold', 'prefetched']) {
+    const cells = stages.map((s) => { const v = out[mode].map((r) => r.st[s]).filter((x) => x !== undefined); return (v.length ? median(v).toFixed(0) : 'n/a').padStart(9) })
+    console.log(`${mode.padEnd(12)} ${cells.join('')}`)
+  }
+}
+
 async function main() {
   const log = makeLog()
-  if (!LINK) ensurePadFile(log)
+  if (!LINK && !MUSIC) ensurePadFile(log)
   mkdirSync(RAW, { recursive: true })
   const lines = [] // { stage, id, ms }
   const outputs = [] // renderer: output and base latency in ms
@@ -167,7 +380,14 @@ async function main() {
     app.on('console', (m) => onText(m.text()))
     page.on('console', (m) => onText(m.text()))
     await page.evaluate(() => { globalThis.__QS_LATENCY_PROBE = true })
-    await acceptDisclaimer(page, log)
+    if (MUSIC) {
+      // A forced click: the stability check waits for animation frames, and a window that is not in front can stop them.
+      await page.getByRole('button', { name: 'Get started' }).click({ force: true, timeout: 10_000 }).catch(() => {})
+    } else await acceptDisclaimer(page, log)
+    if (MUSIC) {
+      await runMusic(app, page, lines, log)
+      return
+    }
     if (LINK) {
       const res = await page.evaluate((u) => window.api.library.addUrl(u, { kind: 'sfx' }), CHAINS_URL)
       if (!res.ok) throw new Error(`link import failed: ${JSON.stringify(res)}`)
@@ -211,7 +431,7 @@ async function main() {
     await sleep(GAP_MS + 1000)
 
     const file = resolve(RAW, 'latency-audio.mkv')
-    const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-i', monitorSource(),
+    const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-t', String(MAX_CAPTURE_SEC), '-i', monitorSource(),
       '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', file], { stdio: ['pipe', 'ignore', 'pipe'] })
     let err = ''
     ff.stderr.on('data', (d) => { err += d })
