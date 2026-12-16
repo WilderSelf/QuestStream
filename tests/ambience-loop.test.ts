@@ -9,6 +9,9 @@ import { join } from 'node:path'
 import { MixerInput, FRAME_BYTES } from '../src/main/bot/Mixer.ts'
 import { PadStore, requestSceneAmbience, sceneAmbienceIds, wantsStoredCopy, MAX_AMBIENCE_SEC, MAX_AMBIENCE_BYTES, AMBIENCE_LIMITS, padDownloadArgs } from '../src/main/library/pad-store.ts'
 import { FFMPEG } from '../src/main/bot/binaries.ts'
+
+// The hosted CI runner has no ffmpeg (bin/ is fetched only for releases). Tests that decode for real skip there.
+const hasFfmpeg = spawnSync(FFMPEG, ['-version']).status === 0
 import type { Song } from '../src/shared/types.ts'
 
 const dirs: string[] = []
@@ -78,7 +81,7 @@ function maxStep(pcm: Int16Array): number {
   return m
 }
 
-test('a looping local layer has no silence at the loop point, over 3 loops, and the PCM is smooth across it', async () => {
+test('a looping local layer has no silence at the loop point, over 3 loops, and the PCM is smooth across it', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
   const clip = makeClip()
   const input = new MixerInput('amb:t', localSong(clip), { loop: true })
   try {
@@ -99,7 +102,7 @@ test('a looping local layer has no silence at the loop point, over 3 loops, and 
   }
 })
 
-test('the loop runs in one ffmpeg: it is not respawned at the loop point', async () => {
+test('the loop runs in one ffmpeg: it is not respawned at the loop point', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
   const clip = makeClip()
   const input = new MixerInput('amb:t2', localSong(clip), { loop: true })
   try {
