@@ -114,6 +114,10 @@ Run `npm run build && npm run demo:latency` with the sound of other apps off.
 - `--link` imports the chains clip by link as a Soundboard pad, waits for the app to store a copy, and measures that pad. Presses are 15 s apart, because the whole clip plays.
 - `--load` plays music, two ambience layers and fast pad presses for 60 s. It fails on any underrun, a mixer pull gap over 30 ms, or a settled ring fill over 60 ms.
 - A warm file pad (unit P3a) starts no ffmpeg, so the `spawn` and `byte` rows print `n/a`. The script also prints the RSS of the main process before the pad and after it is warm. Set `QS_PAD_CACHE=0` to stream every pad as before, to compare.
+- `--music` measures a music start the way a user does it (unit M1). It imports the "Ale and Anecdotes" and "Dwarven Tavern" clips by link, plays the first, and drags the second from the library into Up Next with the mouse (dnd-kit pointer path). It pauses the first track, then clicks the Play button of the second item in Up Next. It runs 5 cold starts (no select before Play) and 5 prefetched starts (the item is selected 10 s before Play).
+  - Per start it prints the time from the click to the first sound (a 50 ms window above -60 dBFS) and to "audible" (the first 50 ms window within 10 dB of the track's own level, read as a 1 s span 3 s after its first sound). Both come from the PipeWire monitor capture. It also prints the probe stages from the `trigger` mark in `DiscordBot.play`.
+  - The first track is paused, not stopped, because stopping drops the prefetch. The run fails if sound is heard in the second before a click, so silence other apps.
+  - The first-sound and audible medians are printed for cold and prefetched. A start that never becomes audible fails the run.
 
 ## Output
 Everything goes under `demo-out/`, which git ignores. Raw takes are in `demo-out/raw/`

@@ -425,7 +425,7 @@ Depends: M3
 | P4 | skipped | docs: call out the remaining pad delay (target met: file pads 143–149 ms, link pads 139–154 ms, median 146) |
 | R1 | todo | feat: re-shoot at 2560×1440 on monitor 1 |
 | T1 | todo | feat: add the theme showcase |
-| M1 | todo | feat: add a music start probe |
+| M1 | done | feat: add a music start probe |
 | M2 | todo | fix: start music at full level from silence |
 | M3 | todo | feat: keep the start of Up Next in memory |
 | M4 | todo | feat: store and loop the ambience of the scene on air |
