@@ -17,6 +17,10 @@ import {
   DEMO_OUT, launchDemoApp, acceptDisclaimer, importClips, buildScenes, probeBeep, playShots, makeLog
 } from './drive.mjs'
 
+// A capture stops itself after this long, even if this script dies without cleanup. Without it, a
+// crashed run left ffmpeg recording all desktop sound for hours (found 2026-12-15).
+const MAX_CAPTURE_SEC = 900
+
 export const RAW = resolve(DEMO_OUT, 'raw')
 export const FRAMES = resolve(RAW, 'frames')
 export const AUDIO = resolve(RAW, 'audio.mkv')
@@ -46,7 +50,7 @@ export async function startAudio(log) {
   const ff = spawn('ffmpeg', [
     '-hide_banner', '-loglevel', 'info', '-y',
     '-f', 'pulse', '-i', source,
-    '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', AUDIO
+    '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', '-t', String(MAX_CAPTURE_SEC), AUDIO
   ], { stdio: ['pipe', 'ignore', 'pipe'] })
   let err = ''
   ff.stderr.on('data', (d) => { err += d })

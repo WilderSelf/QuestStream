@@ -17,6 +17,10 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { launchDemoApp, makeLog, acceptDisclaimer, DEMO_OUT, CLIPS } from './drive.mjs'
 
+// A capture stops itself after this long, even if this script dies without cleanup. Without it, a
+// crashed run left ffmpeg recording all desktop sound for hours (found 2026-12-15).
+const MAX_CAPTURE_SEC = 900
+
 const REPO = resolve(DEMO_OUT, '..')
 const MEDIA = resolve(DEMO_OUT, 'media')
 const RAW = resolve(DEMO_OUT, 'raw')
@@ -281,7 +285,7 @@ async function runMusic(app, page, lines, log) {
   if (gap > 5) throw new Error(`the renderer and main clocks differ by ${gap.toFixed(1)} ms`)
   const file = resolve(RAW, 'latency-music.mkv')
   const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-i', monitorSource(),
-    '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', file], { stdio: ['pipe', 'ignore', 'pipe'] })
+    '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', '-t', String(MAX_CAPTURE_SEC), file], { stdio: ['pipe', 'ignore', 'pipe'] })
   let err = ''
   ff.stderr.on('data', (d) => { err += d })
   for (let i = 0; i < 100 && !/size=|time=/.test(err); i += 1) await sleep(50)
@@ -395,7 +399,7 @@ async function main() {
 
     const file = resolve(RAW, 'latency-audio.mkv')
     const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-i', monitorSource(),
-      '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', file], { stdio: ['pipe', 'ignore', 'pipe'] })
+      '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', '-t', String(MAX_CAPTURE_SEC), file], { stdio: ['pipe', 'ignore', 'pipe'] })
     let err = ''
     ff.stderr.on('data', (d) => { err += d })
     for (let i = 0; i < 100 && !/size=|time=/.test(err); i += 1) await sleep(50)
