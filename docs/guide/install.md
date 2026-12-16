@@ -11,8 +11,8 @@ Click the link for your computer. Your browser saves the file to your **Download
 
 | System | Download | Notes |
 |---|---|---|
-| Windows 10 or 11 (64-bit) | [QuestStream for Windows](https://github.com/WilderSelf/QuestStream/releases/download/v0.6.1/QuestStream-0.6.1-Setup.exe) (about 230 MB) | The installer is not signed yet, so Windows warns you before it runs. This is expected. Click **More info**, then **Run anyway**. |
-| Linux (64-bit, x86_64) | [QuestStream for Linux](https://github.com/WilderSelf/QuestStream/releases/download/v0.6.1/QuestStream-0.6.1-x86_64.AppImage) (about 210 MB) | An AppImage: one file that runs without an install. You must allow it to run once (see below). |
+| Windows 10 or 11 (64-bit) | [QuestStream for Windows](https://github.com/WilderSelf/QuestStream/releases/download/v0.7.0/QuestStream-0.7.0-Setup.exe) (about 230 MB) | The installer is not signed yet, so Windows warns you before it runs. This is expected. Click **More info**, then **Run anyway**. |
+| Linux (64-bit, x86_64) | [QuestStream for Linux](https://github.com/WilderSelf/QuestStream/releases/download/v0.7.0/QuestStream-0.7.0-x86_64.AppImage) (about 210 MB) | An AppImage: one file that runs without an install. You must allow it to run once (see below). |
 | macOS | Not available yet | |
 
 Want an older version or the release notes? Open the
@@ -25,7 +25,7 @@ You do not need to install anything else.
 
 ## Install on Windows
 
-1. Open your **Downloads** folder and double-click `QuestStream-0.6.1-Setup.exe`.
+1. Open your **Downloads** folder and double-click `QuestStream-0.7.0-Setup.exe`.
 2. Windows may show a blue box that says **Windows protected your PC**.
    This shows because the installer does not have a paid code-signing certificate yet.
    Click **More info**, then click **Run anyway**.
@@ -40,7 +40,7 @@ until you mark it as a program. You do this one time.
 **With your file manager:**
 
 1. Open your **Downloads** folder.
-2. Right-click `QuestStream-0.6.1-x86_64.AppImage` and open **Properties**.
+2. Right-click `QuestStream-0.7.0-x86_64.AppImage` and open **Properties**.
 3. Turn on **Allow executing file as program** (on some desktops it is called **Is executable**).
 4. Close the window and double-click the file to start QuestStream.
 
