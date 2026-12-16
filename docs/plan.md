@@ -510,6 +510,7 @@ Depends: R1a
 | R1b | ready | fix: stop the latency capture on SIGINT — R1a finding 2026-12-15: SIGINT leaves the capture ffmpeg running until its 900 s cap |
 | R1a | shipped | 2026-12-15: merged as PR #58. |
 | R1b | done | fix: stop the latency capture on SIGINT (SIGINT at 20 s: 1 pulse capture left on main, 0 with the fix; normal run exit 0, speaker 110 ms vs capture 123 ms) |
+| R1b | ready-to-ship | subject "fix: stop the latency capture on SIGINT"; body: startCapture() tracks each pulse capture, an exit handler kills each live one, 900 s cap kept; SIGINT at 20 s leaves 0 captures (1 on main), normal run exit 0. resume: feat/stop-capture-on-sigint@14c2bc5 |
 | R1 | todo | feat: re-shoot at 2560×1440 on monitor 1 |
 | T1 | todo | feat: add the theme showcase |
 | M1 | done | feat: add a music start probe |
