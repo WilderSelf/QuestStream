@@ -147,7 +147,8 @@ async function runLoad(app, page, log) {
 }
 
 function monitorSource() {
-  const sink = execFileSync('pactl', ['get-default-sink'], { encoding: 'utf8' }).trim()
+  // DEMO_SINK names a sink to capture in place of the default, for example a null sink for a silent take.
+  const sink = process.env.DEMO_SINK || execFileSync('pactl', ['get-default-sink'], { encoding: 'utf8' }).trim()
   if (!sink) throw new Error('pactl reports no default sink')
   return `${sink}.monitor`
 }
