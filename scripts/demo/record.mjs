@@ -17,7 +17,7 @@ import {
   DEMO_OUT, launchDemoApp, acceptDisclaimer, importClips, buildScenes, probeBeep, playShots, makeLog
 } from './drive.mjs'
 
-// A capture stops itself after this long, even if this script dies without cleanup. Without it, a
+// A capture stops itself after this long (an input option: with -copyts an output -t would stop it at once), even if this script dies without cleanup. Without it, a
 // crashed run left ffmpeg recording all desktop sound for hours (found 2026-12-15).
 const MAX_CAPTURE_SEC = 900
 
@@ -49,8 +49,8 @@ export async function startAudio(log) {
   log(`audio: capturing ${source}`)
   const ff = spawn('ffmpeg', [
     '-hide_banner', '-loglevel', 'info', '-y',
-    '-f', 'pulse', '-i', source,
-    '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', '-t', String(MAX_CAPTURE_SEC), AUDIO
+    '-f', 'pulse', '-t', String(MAX_CAPTURE_SEC), '-i', source,
+    '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', AUDIO
   ], { stdio: ['pipe', 'ignore', 'pipe'] })
   let err = ''
   ff.stderr.on('data', (d) => { err += d })
