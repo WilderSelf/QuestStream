@@ -9,6 +9,7 @@ import { rmSync, mkdirSync, existsSync, writeFileSync, readFileSync } from 'node
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { resolve, relative, isAbsolute, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { silentSink } from './sink.mjs'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 export const DEMO_OUT = resolve(REPO, 'demo-out')
@@ -481,8 +482,7 @@ export { acceptDisclaimer }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const log = makeLog()
   let app
-  // Dynamic import: record.mjs imports this file, so a static import would be a cycle.
-  const silent = (await import('./record.mjs')).silentSink()
+  const silent = silentSink()
   try {
     log('launch: starting the built app in demo-out/profile')
     const started = await launchDemoApp({ env: { ...process.env, ...silent.env } })

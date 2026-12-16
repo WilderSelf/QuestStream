@@ -44,7 +44,7 @@ functions off camera and `playShots` on camera.
 things as the driver, plus `ffmpeg`, `ffprobe` and `pactl` on the PATH and PipeWire or PulseAudio.
 
 1. Run `npm run build`.
-2. The scripts record silently. `silentSink()` in `record.mjs` loads a null sink named `qs_rec`
+2. The scripts record silently. `silentSink()` in `sink.mjs` loads a null sink named `qs_rec`
    and starts the app with `PULSE_SINK=qs_rec`. The capture reads `qs_rec.monitor`. The speakers
    stay quiet and no other app is in the reel. The helper reuses a `qs_rec` that exists. It
    unloads its own module on exit, on error, on SIGINT and on SIGTERM. The default sink never
