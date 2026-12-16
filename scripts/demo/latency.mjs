@@ -13,7 +13,7 @@
 // before Play) and 5 prefetched starts (B selected 10 s before Play), and prints the first-sound and audible medians.
 // See scripts/demo/README.md. Exit code 0 when the speaker time (last stage plus output latency) and the capture agree within 40 ms.
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { launchDemoApp, makeLog, acceptDisclaimer, DEMO_OUT, CLIPS } from './drive.mjs'
 
@@ -190,6 +190,44 @@ function levels(pcm) {
   return db
 }
 
+/** First sound and audible window in a level list, scanning windows from..to. Returns window indexes and the track level. */
+function findOnset(db, from, to, label) {
+  let first = -1
+  for (let k = from; k < to; k += 1) if (db[k] > FLOOR_DB) { first = k; break }
+  if (first < 0) throw new Error(`${label}: no sound`)
+  // The track's level: mean power over a 1 s span, 3 s after its first sound.
+  const l0 = first + LEVEL_AFTER_MS / 10
+  const l1 = Math.min(db.length, l0 + LEVEL_SPAN_MS / 10)
+  if (l1 - l0 < LEVEL_SPAN_MS / 10 / 2) throw new Error(`${label}: the audio ends before the level span`)
+  const ref = 10 * Math.log10(db.slice(l0, l1).reduce((a, d) => a + 10 ** (d / 10), 0) / (l1 - l0))
+  if (ref < FLOOR_DB + 20) throw new Error(`${label}: the track is quiet at +3 s (${ref.toFixed(0)} dBFS)`)
+  let aud = -1
+  for (let k = first; k < to; k += 1) if (db[k] >= ref - AUDIBLE_DB) { aud = k; break }
+  if (aud < 0) throw new Error(`${label}: the sound never became audible (level ${ref.toFixed(1)} dBFS)`)
+  return { first, aud, ref }
+}
+
+/**
+ * The clip's own lead: decode its first seconds the way the app streams it (yt-dlp pipe, then ffmpeg with the same
+ * -af chain, 48 kHz stereo s16le) and find the first sound and audible windows. The app cannot play sound the clip does not hold.
+ */
+function clipLead(url) {
+  const src = readFileSync(resolve(REPO, 'src/main/bot/effects.ts'), 'utf8')
+  const af = /const LOUDNORM = '([^']+)'/.exec(src)?.[1]
+  if (!af) throw new Error('LOUDNORM not found in src/main/bot/effects.ts')
+  let ff
+  for (let attempt = 0; attempt < 3; attempt += 1) { // YouTube sometimes answers 403 once
+    ff = spawnSync('sh', ['-c', '"$0" -f bestaudio/best -o - --quiet --no-warnings --no-playlist -- "$1" | "$2" -i pipe:0 -t 12 -af "$3" -ar 48000 -ac 2 -f s16le -loglevel error pipe:1',
+    resolve(REPO, 'bin/yt-dlp'), url, resolve(REPO, 'bin/ffmpeg'), af], { maxBuffer: 1 << 28 })
+    if (ff.status === 0) break
+  }
+  if (ff.status !== 0) throw new Error(`lead decode failed: ${ff.stderr}`)
+  const mono = Buffer.alloc(ff.stdout.length / 2)
+  for (let i = 0; i < mono.length / 2; i += 1) mono.writeInt16LE(Math.round((ff.stdout.readInt16LE(i * 4) + ff.stdout.readInt16LE(i * 4 + 2)) / 2), i * 2)
+  const o = findOnset(levels(mono), 0, Infinity, url)
+  return { first: o.first * 10, audible: o.aud * 10, level: o.ref }
+}
+
 /** Read the capture, and for each click return first-sound and audible times in ms from the click. */
 function analyseMusic(file, clicks) {
   const start = Number(JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-of', 'json', '-show_entries', 'stream=start_time', file],
@@ -206,18 +244,7 @@ function analyseMusic(file, clicks) {
     // The capture is the whole output. Another app (or a track that did not pause) would give a false first sound.
     const before = db.slice(Math.max(0, at(t0 - 1000)), from)
     if (before.some((d) => d > FLOOR_DB)) throw new Error(`run ${i + 1}: sound before the click (peak window ${Math.max(...before).toFixed(0)} dBFS): another app is playing, or the old track did not pause`)
-    let first = -1
-    for (let k = from; k < to; k += 1) if (db[k] > FLOOR_DB) { first = k; break }
-    if (first < 0) throw new Error(`run ${i + 1}: no sound after the click`)
-    // The track's level: mean power over a 1 s span, 3 s after its first sound.
-    const l0 = first + LEVEL_AFTER_MS / 10
-    const l1 = Math.min(db.length, l0 + LEVEL_SPAN_MS / 10)
-    if (l1 - l0 < LEVEL_SPAN_MS / 10 / 2) throw new Error(`run ${i + 1}: the capture ends before the level span`)
-    const ref = 10 * Math.log10(db.slice(l0, l1).reduce((a, d) => a + 10 ** (d / 10), 0) / (l1 - l0))
-    if (ref < FLOOR_DB + 20) throw new Error(`run ${i + 1}: the track is quiet at +3 s (${ref.toFixed(0)} dBFS)`)
-    let aud = -1
-    for (let k = first; k < to; k += 1) if (db[k] >= ref - AUDIBLE_DB) { aud = k; break }
-    if (aud < 0) throw new Error(`run ${i + 1}: the sound never became audible (level ${ref.toFixed(1)} dBFS)`)
+    const { first, aud, ref } = findOnset(db, from, to, `run ${i + 1}`)
     return { first: (start * 1000 + first * 10) - t0, audible: (start * 1000 + aud * 10) - t0, level: ref }
   })
 }
@@ -283,6 +310,8 @@ async function runMusic(app, page, lines, log) {
   const gap = await clockGap(app, page)
   log(`clock: main and renderer wall clocks differ by ${gap.toFixed(1)} ms (limit 5 ms)`)
   if (gap > 5) throw new Error(`the renderer and main clocks differ by ${gap.toFixed(1)} ms`)
+  const lead = clipLead(track('tavern').url)
+  console.log(`clip lead (decoded with the app's stream args): first sound ${lead.first} ms, audible ${lead.audible} ms, level ${lead.level.toFixed(1)} dBFS`)
   const file = resolve(RAW, 'latency-music.mkv')
   const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-y', '-f', 'pulse', '-t', String(MAX_CAPTURE_SEC), '-i', monitorSource(),
     '-ac', '2', '-ar', '48000', '-copyts', '-c:a', 'pcm_s16le', file], { stdio: ['pipe', 'ignore', 'pipe'] })
@@ -308,16 +337,17 @@ async function runMusic(app, page, lines, log) {
     const trig = lines.find((l) => l.stage === 'trigger' && l.ms >= t - 50 && /^(music|prefetch):/.test(l.id))
     const st = {}
     if (trig) for (const s of stages) { const l = lines.find((x) => x.stage === s && x.id === trig.id); if (l) st[s] = l.ms - t }
-    out[mode].push({ ...res[i], st })
+    out[mode].push({ ...res[i], app: res[i].first - lead.first, appAudible: res[i].audible - lead.audible, st })
   })
-  console.log('\nMusic start, click on Play in Up Next to sound (ms)')
-  console.log('mode         run  first sound  audible  level dBFS')
+  console.log('\nMusic start, click on Play in Up Next to sound (ms). capture = as heard. app = capture minus the clip lead.')
+  console.log('mode         run  capture first  capture audible  app first  app audible  level dBFS')
   for (const mode of ['cold', 'prefetched']) {
-    out[mode].forEach((r, i) => console.log(`${mode.padEnd(12)} ${String(i + 1).padStart(3)} ${r.first.toFixed(0).padStart(11)} ${r.audible.toFixed(0).padStart(8)} ${r.level.toFixed(1).padStart(11)}`))
+    out[mode].forEach((r, i) => console.log(`${mode.padEnd(12)} ${String(i + 1).padStart(3)} ${r.first.toFixed(0).padStart(14)} ${r.audible.toFixed(0).padStart(16)} ${r.app.toFixed(0).padStart(10)} ${r.appAudible.toFixed(0).padStart(12)} ${r.level.toFixed(1).padStart(11)}`))
   }
-  console.log(`\nmedian of ${MUSIC_RUNS}     first sound  audible`)
+  console.log(`\nmedian of ${MUSIC_RUNS}   capture first  capture audible  app first  app audible`)
   for (const mode of ['cold', 'prefetched']) {
-    console.log(`${mode.padEnd(12)} ${median(out[mode].map((r) => r.first)).toFixed(0).padStart(11)} ${median(out[mode].map((r) => r.audible)).toFixed(0).padStart(8)}`)
+    const m = (k) => median(out[mode].map((r) => r[k])).toFixed(0)
+    console.log(`${mode.padEnd(12)} ${m('first').padStart(14)} ${m('audible').padStart(16)} ${m('app').padStart(10)} ${m('appAudible').padStart(12)}`)
   }
   console.log('\nprobe stages, median ms from the click (mark in the main process; negative = before the click)')
   console.log('mode         ' + stages.map((s) => s.padStart(9)).join(''))
