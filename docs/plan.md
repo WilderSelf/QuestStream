@@ -551,3 +551,6 @@ Depends: R1
 | R1c | shipped | 2026-12-16: merged as PR #61. |
 | T1 | done | feat: add the theme showcase (real run exit 0: Tavern on air, Up Next 2, PAD_DELAY 119 ms, 3 captures with different hashes; themes.png 2560x1440, themes-1080.png 1920x1080, both rgb24; themes-sweep.mp4 1920x1080 30 fps 6.00 s; a missing capture exits 1. Review fixes: chips moved up off the soundboard pads, stills kept in RGB. 0 app or ffmpeg processes and 0 qs_rec modules left) |
 | T1 | ready-to-ship | subject "feat: add the theme showcase"; body: demo:themes captures the demo app once per built-in theme at 2560x1440 (window only) and joins them in diagonal bands with seams and chips; outputs themes.png, themes-1080.png, themes-sweep.mp4 6 s; real run exit 0, 3 different captures, missing capture exits 1. resume: feat/theme-showcase@de8308c |
+| T1 | shipped | 2026-12-16: merged as PR #62. |
+| [OWNER] D4 | awaiting-owner | 2026-12-16: D5 depends on D4. The bot token file exists (mode 600, 2026-12-15). The owner must confirm the account, server and "Tavern" channel, and choose who records `discord.mp4`. |
+| [OWNER] D4 | awaiting-owner | 2026-12-16: the owner moved D4 to 2026-12-17. Claude takes the owner through D4 step by step in an interactive session, then records `discord.mp4`. D5 runs after that. The re-shoot clips in `demo-out/raw/` (2560×1440) are ready for D5. |
