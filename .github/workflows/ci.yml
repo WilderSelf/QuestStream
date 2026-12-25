@@ -23,6 +23,13 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+      - name: PR title is a conventional commit
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$TITLE" | grep -Eq '^(feat|fix|docs|chore|refactor|test|perf|build|ci|style|revert)(\([^)]+\))?!?: .+' \
+            || { echo "Bad title: $TITLE. Change it, then close and reopen the PR."; exit 1; }
       - name: Install dependencies
         run: npm ci
       - name: Typecheck

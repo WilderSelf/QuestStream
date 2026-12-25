@@ -1,4 +1,4 @@
-// Enforces the CLAUDE.md rule that every `window.api.<ns>.<method>` the renderer uses
+// Enforces that every `window.api.<ns>.<method>` the renderer uses
 // is mirrored in src/renderer/preview-api.js — otherwise the browser preview harness
 // crashes on the missing mock. Scans renderer sources for direct usages and executes
 // the mock script in a vm sandbox to compare shapes. No electron, no network.
